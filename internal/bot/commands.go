@@ -244,11 +244,13 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 
 		var messages []*storage.Message
 		var err error
+		var anchorMsgID int64
 		if msg.ReplyToMessage != nil {
-			messages, err = b.storage.GetMessagesAround(groupID, msg.ReplyToMessage.MessageID, msg.ReplyToMessage.Date*1000, 200, 100)
+			anchorMsgID = msg.ReplyToMessage.MessageID
+			messages, err = b.storage.GetMessagesAround(groupID, msg.ReplyToMessage.MessageID, msg.ReplyToMessage.Date*1000, 50, 50)
 		}
 		if err != nil || len(messages) == 0 {
-			messages, err = b.storage.GetRecentMessages(groupID, 300, 0)
+			messages, err = b.storage.GetRecentMessages(groupID, 100, 0)
 		}
 		if err != nil || len(messages) == 0 {
 			if statusMsg != nil {
@@ -269,7 +271,7 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 				repliedLink, getUserDisplayName(msg.ReplyToMessage.From), repliedText)
 		}
 
-		raw, err := b.ai.AskChat(ctx, messages, question, contextInfo)
+		raw, err := b.ai.AskChat(ctx, messages, anchorMsgID, question, contextInfo)
 		if statusMsg != nil {
 			_ = b.tg.DeleteMessage(msg.Chat.ID, statusMsg.MessageID)
 		}

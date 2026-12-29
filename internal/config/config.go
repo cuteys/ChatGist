@@ -23,6 +23,7 @@ type Config struct {
 	LimitGroupImages       int
 	ReasoningEffort        string
 	ReasoningFallback      bool
+	LimitRequestImages     int
 	DBPath                 string
 	Mode                   string // 运行模式：polling 或 webhook
 	Port                   string
@@ -89,6 +90,7 @@ func Load() *Config {
 		LimitGroupImages:       groupImgLimit,
 		ReasoningEffort:        getEnv("REASONING_EFFORT", "medium"),
 		ReasoningFallback:      getEnvBool("REASONING_FALLBACK", true),
+		LimitRequestImages:     getEnvInt("LIMIT_REQUEST_IMAGES", 10),
 		DBPath:                 getEnv("DB_PATH", "/app/data/sqlite.db"),
 		Mode:                   strings.ToLower(getEnv("MODE", "polling")),
 		Port:                   getEnv("PORT", "8080"),

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -179,10 +180,56 @@ func CompactChatMessageParts(parts []openai.ChatMessagePart) []openai.ChatMessag
 	return compacted
 }
 
+// selectRecentImages 标记本次请求允许携带图片的消息下标，仅保留最近 N 张，引用锚点的图片无条件保留
+func (c *Client) selectRecentImages(messages []*storage.Message, anchorMsgID int64) map[int]bool {
+	keep := make(map[int]bool)
+	limit := c.cfg.LimitRequestImages
+	if limit <= 0 {
+		limit = 10
+	}
+
+	type imgCand struct {
+		idx int
+		ts  int64
+	}
+	var imgs []imgCand
+	for i, m := range messages {
+		if _, _, _, ok := extractEmbeddedImage(m.Content); ok {
+			imgs = append(imgs, imgCand{idx: i, ts: m.TimeStamp})
+		}
+	}
+
+	if len(imgs) <= limit {
+		for _, c := range imgs {
+			keep[c.idx] = true
+		}
+		return keep
+	}
+
+	sort.Slice(imgs, func(a, b int) bool { return imgs[a].ts > imgs[b].ts })
+	for _, c := range imgs[:limit] {
+		keep[c.idx] = true
+	}
+	if anchorMsgID > 0 {
+		for _, c := range imgs {
+			if messages[c.idx].MessageID == anchorMsgID {
+				keep[c.idx] = true
+			}
+		}
+	}
+	return keep
+}
+
 func (c *Client) BuildChatHistoryParts(messages []*storage.Message) []openai.ChatMessagePart {
+	return c.buildParts(messages, 0)
+}
+
+func (c *Client) buildParts(messages []*storage.Message, anchorMsgID int64) []openai.ChatMessagePart {
 	var parts []openai.ChatMessagePart
 
-	for _, m := range messages {
+	keepImg := c.selectRecentImages(messages, anchorMsgID)
+
+	for i, m := range messages {
 		tStr := formatMessageTime(m.TimeStamp, m.MessageTime)
 		sender := fmt.Sprintf("%s [%s]:", m.UserName, tStr)
 		link := telegram.GetMessageLink(m.GroupID, m.MessageID)
@@ -192,7 +239,8 @@ func (c *Client) BuildChatHistoryParts(messages []*storage.Message) []openai.Cha
 			Text: "====================\n" + sender,
 		})
 
-		if textBefore, imgPart, textAfter, ok := extractEmbeddedImage(m.Content); ok {
+		textBefore, imgPart, textAfter, hasImg := extractEmbeddedImage(m.Content)
+		if hasImg && keepImg[i] {
 			// 分离文字说明与 Base64 图片，防止带配文或回复的消息将 Base64 作为纯文本泄露至上下文
 			if textBefore != "" {
 				parts = append(parts, openai.ChatMessagePart{
@@ -215,6 +263,20 @@ func (c *Client) BuildChatHistoryParts(messages []*storage.Message) []openai.Cha
 					Text: textAfter,
 				})
 			}
+		} else if hasImg {
+			// 超出单次图片名额的图片消息降级为纯文本，保留配文并标注图体未纳入
+			dropped := textBefore
+			if dropped != "" {
+				dropped += "\n"
+			}
+			dropped += "[图片已省略，未纳入本次请求]"
+			if textAfter != "" {
+				dropped += "\n" + textAfter
+			}
+			parts = append(parts, openai.ChatMessagePart{
+				Type: openai.ChatMessagePartTypeText,
+				Text: dropped,
+			})
 		} else {
 			parts = append(parts, openai.ChatMessagePart{
 				Type: openai.ChatMessagePartTypeText,
@@ -356,13 +418,13 @@ func (c *Client) SummarizeChat(ctx context.Context, messages []*storage.Message,
 	return raw, nil
 }
 
-func (c *Client) AskChat(ctx context.Context, messages []*storage.Message, question, contextInfo string) (string, error) {
+func (c *Client) AskChat(ctx context.Context, messages []*storage.Message, anchorMsgID int64, question, contextInfo string) (string, error) {
 	prompt := c.cfg.SystemPromptAsk
 	if prompt == "" {
 		prompt = DefaultSystemPromptAsk
 	}
 
-	parts := c.BuildChatHistoryParts(messages)
+	parts := c.buildParts(messages, anchorMsgID)
 	userQ := question
 	if contextInfo != "" {
 		userQ = fmt.Sprintf("【当前提问上下文】\n%s\n\n【用户问题】\n%s", contextInfo, question)
