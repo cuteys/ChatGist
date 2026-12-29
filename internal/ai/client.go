@@ -37,6 +37,16 @@ func New(cfg *config.Config) *Client {
 
 func (c *Client) getReasoningLadder() []string {
 	effort := strings.ToLower(strings.TrimSpace(c.cfg.ReasoningEffort))
+	if effort == "" {
+		effort = "medium"
+	}
+	if !c.cfg.ReasoningFallback {
+		// 固定思考等级，失败不降级
+		if effort != "high" && effort != "medium" && effort != "low" && effort != "none" {
+			effort = "medium"
+		}
+		return []string{effort}
+	}
 	switch effort {
 	case "high":
 		return []string{"high", "medium", "low", "none"}
