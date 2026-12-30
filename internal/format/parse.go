@@ -37,25 +37,25 @@ func isLikelyInlineMath(content string) bool {
 	return false
 }
 
+// mathDelimiters 块级公式定界符对，块提取与行内扫描共用同一份清单
+var mathDelimiters = []struct {
+	open  string
+	close string
+}{
+	{"$$", "$$"},
+	{`\[`, `\]`},
+	{`\(`, `\)`},
+}
+
 // extractBacktickMath 若单反引号内部整体为 LaTeX 公式（如 `$$...$$` 或 `$\frac{a}{b}$`），提取其内部公式
 func extractBacktickMath(codeContent string) (string, bool) {
 	trimmed := strings.TrimSpace(codeContent)
-	if strings.HasPrefix(trimmed, "$$") && strings.HasSuffix(trimmed, "$$") && len(trimmed) > 4 {
-		inner := strings.TrimSpace(trimmed[2 : len(trimmed)-2])
-		if isLikelyInlineMath(inner) {
-			return inner, true
-		}
-	}
-	if strings.HasPrefix(trimmed, `\[`) && strings.HasSuffix(trimmed, `\]`) && len(trimmed) > 4 {
-		inner := strings.TrimSpace(trimmed[2 : len(trimmed)-2])
-		if isLikelyInlineMath(inner) {
-			return inner, true
-		}
-	}
-	if strings.HasPrefix(trimmed, `\(`) && strings.HasSuffix(trimmed, `\)`) && len(trimmed) > 4 {
-		inner := strings.TrimSpace(trimmed[2 : len(trimmed)-2])
-		if isLikelyInlineMath(inner) {
-			return inner, true
+	for _, d := range mathDelimiters {
+		if strings.HasPrefix(trimmed, d.open) && strings.HasSuffix(trimmed, d.close) && len(trimmed) > len(d.open)+len(d.close) {
+			inner := strings.TrimSpace(trimmed[len(d.open) : len(trimmed)-len(d.close)])
+			if isLikelyInlineMath(inner) {
+				return inner, true
+			}
 		}
 	}
 	if strings.HasPrefix(trimmed, "$") && strings.HasSuffix(trimmed, "$") && len(trimmed) > 2 && !strings.HasPrefix(trimmed, "$$") {
@@ -109,41 +109,26 @@ func maskInlineMath(text string) (string, []string) {
 			}
 		}
 
-		// 2. 检查 $$...$$
-		if strings.HasPrefix(text[i:], "$$") {
-			closeRel := strings.Index(text[i+2:], "$$")
-			if closeRel != -1 {
-				inner := text[i+2 : i+2+closeRel]
-				if isLikelyInlineMath(inner) {
-					sb.WriteString(addMath(inner))
-					i = i + 2 + closeRel + 2
-					continue
-				}
+		// 2. 检查 $$...$$、\\[...\\] 与 \\(...\\) 三种定界符
+		consumed := false
+		for _, d := range mathDelimiters {
+			if !strings.HasPrefix(text[i:], d.open) {
+				continue
+			}
+			closeRel := strings.Index(text[i+len(d.open):], d.close)
+			if closeRel == -1 {
+				continue
+			}
+			inner := text[i+len(d.open) : i+len(d.open)+closeRel]
+			if isLikelyInlineMath(inner) {
+				sb.WriteString(addMath(inner))
+				i = i + len(d.open) + closeRel + len(d.close)
+				consumed = true
+				break
 			}
 		}
-
-		// 3. 检查 \[...\] 与 \(...\)
-		if strings.HasPrefix(text[i:], `\[`) {
-			closeRel := strings.Index(text[i+2:], `\]`)
-			if closeRel != -1 {
-				inner := text[i+2 : i+2+closeRel]
-				if isLikelyInlineMath(inner) {
-					sb.WriteString(addMath(inner))
-					i = i + 2 + closeRel + 2
-					continue
-				}
-			}
-		}
-		if strings.HasPrefix(text[i:], `\(`) {
-			closeRel := strings.Index(text[i+2:], `\)`)
-			if closeRel != -1 {
-				inner := text[i+2 : i+2+closeRel]
-				if isLikelyInlineMath(inner) {
-					sb.WriteString(addMath(inner))
-					i = i + 2 + closeRel + 2
-					continue
-				}
-			}
+		if consumed {
+			continue
 		}
 
 		// 4. 检查 $...$（遵循 Pandoc 价格防误伤规则）
@@ -479,183 +464,213 @@ func parseMarkdownSectionBlocks(content string) []RichBlock {
 	i := 0
 
 	for i < len(lines) {
-		line := lines[i]
-		tLine := strings.TrimSpace(line)
-
+		tLine := strings.TrimSpace(lines[i])
 		if tLine == "" {
 			i++
 			continue
 		}
 
-		// 0. 块级数学公式 ($$...$$ 或 \[...\])
 		if mathBlock, nextIdx, ok := tryParseBlockMath(lines, i); ok {
 			blocks = append(blocks, mathBlock)
 			i = nextIdx
 			continue
 		}
 
-		// 1. 标题 (Heading)
 		if hMatch := headingRegex.FindStringSubmatch(tLine); len(hMatch) > 2 {
-			size := len(hMatch[1])
 			blocks = append(blocks, RichBlock{
 				Type: BlockHeading,
-				Size: size,
+				Size: len(hMatch[1]),
 				Text: ParseRichInline(strings.TrimSpace(hMatch[2])),
 			})
 			i++
 			continue
 		}
 
-		// 2. 分割线 (Divider)
 		if isDividerLine(tLine) {
 			blocks = append(blocks, RichBlock{Type: BlockDivider})
 			i++
 			continue
 		}
 
-		// 3. 引用块 (Blockquote)
-		if strings.HasPrefix(tLine, ">") {
-			var quoteLines []string
-			for i < len(lines) {
-				ql := strings.TrimSpace(lines[i])
-				if strings.HasPrefix(ql, ">") {
-					quoteLines = append(quoteLines, strings.TrimPrefix(ql, ">"))
-					i++
-				} else if ql == "" && len(quoteLines) > 0 {
-					i++
-				} else {
-					break
-				}
+		if block, nextIdx, ok := parseQuoteBlock(lines, i); ok {
+			if block.Type != "" {
+				blocks = append(blocks, block)
 			}
-			qText := strings.TrimSpace(strings.Join(quoteLines, "\n"))
-			if qText != "" {
-				blocks = append(blocks, RichBlock{
-					Type: BlockQuote,
-					Blocks: []RichBlock{
-						{Type: BlockParagraph, Text: ParseRichInline(qText)},
-					},
-				})
-			}
+			i = nextIdx
 			continue
 		}
 
-		// 4. 表格 (Markdown Pipe Table)
-		if strings.HasPrefix(tLine, "|") && strings.Contains(tLine[1:], "|") {
-			var tableLines []string
-			for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "|") {
-				tableLines = append(tableLines, strings.TrimSpace(lines[i]))
-				i++
+		if block, nextIdx, ok := parseTableBlock(lines, i); ok {
+			if block.Type != "" {
+				blocks = append(blocks, block)
 			}
-
-			if len(tableLines) >= 2 {
-				parseRow := func(rowStr string) []string {
-					rowStr = strings.TrimPrefix(rowStr, "|")
-					rowStr = strings.TrimSuffix(rowStr, "|")
-					cols := strings.Split(rowStr, "|")
-					var res []string
-					for _, c := range cols {
-						res = append(res, strings.TrimSpace(c))
-					}
-					return res
-				}
-
-				headerCols := parseRow(tableLines[0])
-				alignRowIdx := 1
-				if len(tableLines) > 1 && tableDividerRegex.MatchString(tableLines[1]) {
-					alignRowIdx = 2
-				}
-
-				var rows [][]RichTableCell
-				var headerRow []RichTableCell
-				for _, h := range headerCols {
-					headerRow = append(headerRow, RichTableCell{
-						Text:     ParseRichInline(h),
-						IsHeader: true,
-						Align:    "center",
-					})
-				}
-				rows = append(rows, headerRow)
-
-				for r := alignRowIdx; r < len(tableLines); r++ {
-					rowCols := parseRow(tableLines[r])
-					var dataRow []RichTableCell
-					for _, c := range rowCols {
-						dataRow = append(dataRow, RichTableCell{
-							Text:  ParseRichInline(c),
-							Align: "left",
-						})
-					}
-					if len(dataRow) > 0 {
-						rows = append(rows, dataRow)
-					}
-				}
-
-				blocks = append(blocks, RichBlock{
-					Type:       BlockTable,
-					IsBordered: true,
-					IsStriped:  true,
-					Cells:      rows,
-				})
-				continue
-			}
-		}
-
-		// 5. 待办列表与项目列表 (Checklist / List)
-		if checkboxRegex.MatchString(tLine) || bulletRegex.MatchString(tLine) {
-			var items []RichListItem
-			for i < len(lines) {
-				cur := strings.TrimSpace(lines[i])
-				if cb := checkboxRegex.FindStringSubmatch(cur); len(cb) > 2 {
-					isChecked := strings.ToLower(cb[1]) == "x"
-					items = append(items, RichListItem{
-						Label:       "•",
-						HasCheckbox: true,
-						IsChecked:   isChecked,
-						Blocks:      []RichBlock{{Type: BlockParagraph, Text: ParseRichInline(strings.TrimSpace(cb[2]))}},
-					})
-					i++
-				} else if bl := bulletRegex.FindStringSubmatch(cur); len(bl) > 1 {
-					items = append(items, RichListItem{
-						Label:  "•",
-						Blocks: []RichBlock{{Type: BlockParagraph, Text: ParseRichInline(strings.TrimSpace(bl[1]))}},
-					})
-					i++
-				} else {
-					break
-				}
-			}
-
-			blocks = append(blocks, RichBlock{
-				Type:  BlockList,
-				Items: items,
-			})
+			i = nextIdx
 			continue
 		}
 
-		// 6. 普通段落 (Paragraph)
-		var paraLines []string
-		for i < len(lines) {
-			cur := strings.TrimSpace(lines[i])
-			if cur == "" || headingRegex.MatchString(cur) || isDividerLine(cur) ||
-				strings.HasPrefix(cur, ">") ||
-				(strings.HasPrefix(cur, "|") && strings.Contains(cur[1:], "|")) ||
-				checkboxRegex.MatchString(cur) || bulletRegex.MatchString(cur) {
-				break
-			}
-			if _, _, isMath := tryParseBlockMath(lines, i); isMath {
-				break
-			}
-			paraLines = append(paraLines, cur)
-			i++
+		if block, nextIdx, ok := parseListBlock(lines, i); ok {
+			blocks = append(blocks, block)
+			i = nextIdx
+			continue
 		}
 
-		if len(paraLines) > 0 {
-			blocks = append(blocks, RichBlock{
-				Type: BlockParagraph,
-				Text: ParseRichInline(strings.Join(paraLines, "\n")),
-			})
+		block, nextIdx := parseParagraphBlock(lines, i)
+		if block.Type != "" {
+			blocks = append(blocks, block)
 		}
+		i = nextIdx
 	}
 
 	return blocks
+}
+
+// parseQuoteBlock 读取连续的引用行，空引用返回零值块表示已消费但不产出
+func parseQuoteBlock(lines []string, i int) (RichBlock, int, bool) {
+	if !strings.HasPrefix(strings.TrimSpace(lines[i]), ">") {
+		return RichBlock{}, i, false
+	}
+	var quoteLines []string
+	for i < len(lines) {
+		ql := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(ql, ">") {
+			quoteLines = append(quoteLines, strings.TrimPrefix(ql, ">"))
+			i++
+		} else if ql == "" && len(quoteLines) > 0 {
+			i++
+		} else {
+			break
+		}
+	}
+	qText := strings.TrimSpace(strings.Join(quoteLines, "\n"))
+	if qText == "" {
+		return RichBlock{}, i, true
+	}
+	return RichBlock{
+		Type: BlockQuote,
+		Blocks: []RichBlock{
+			{Type: BlockParagraph, Text: ParseRichInline(qText)},
+		},
+	}, i, true
+}
+
+// parseTableBlock 读取连续的管道表格行，不足两行时只消费不产出
+func parseTableBlock(lines []string, i int) (RichBlock, int, bool) {
+	tLine := strings.TrimSpace(lines[i])
+	if !strings.HasPrefix(tLine, "|") || !strings.Contains(tLine[1:], "|") {
+		return RichBlock{}, i, false
+	}
+	var tableLines []string
+	for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "|") {
+		tableLines = append(tableLines, strings.TrimSpace(lines[i]))
+		i++
+	}
+	if len(tableLines) < 2 {
+		return RichBlock{}, i, true
+	}
+
+	parseRow := func(rowStr string) []string {
+		rowStr = strings.TrimPrefix(rowStr, "|")
+		rowStr = strings.TrimSuffix(rowStr, "|")
+		cols := strings.Split(rowStr, "|")
+		var res []string
+		for _, c := range cols {
+			res = append(res, strings.TrimSpace(c))
+		}
+		return res
+	}
+
+	headerCols := parseRow(tableLines[0])
+	alignRowIdx := 1
+	if len(tableLines) > 1 && tableDividerRegex.MatchString(tableLines[1]) {
+		alignRowIdx = 2
+	}
+
+	var rows [][]RichTableCell
+	var headerRow []RichTableCell
+	for _, h := range headerCols {
+		headerRow = append(headerRow, RichTableCell{
+			Text:     ParseRichInline(h),
+			IsHeader: true,
+			Align:    "center",
+		})
+	}
+	rows = append(rows, headerRow)
+
+	for r := alignRowIdx; r < len(tableLines); r++ {
+		rowCols := parseRow(tableLines[r])
+		var dataRow []RichTableCell
+		for _, c := range rowCols {
+			dataRow = append(dataRow, RichTableCell{
+				Text:  ParseRichInline(c),
+				Align: "left",
+			})
+		}
+		if len(dataRow) > 0 {
+			rows = append(rows, dataRow)
+		}
+	}
+
+	return RichBlock{
+		Type:       BlockTable,
+		IsBordered: true,
+		IsStriped:  true,
+		Cells:      rows,
+	}, i, true
+}
+
+// parseListBlock 读取连续的待办与项目符号列表
+func parseListBlock(lines []string, i int) (RichBlock, int, bool) {
+	tLine := strings.TrimSpace(lines[i])
+	if !checkboxRegex.MatchString(tLine) && !bulletRegex.MatchString(tLine) {
+		return RichBlock{}, i, false
+	}
+	var items []RichListItem
+	for i < len(lines) {
+		cur := strings.TrimSpace(lines[i])
+		if cb := checkboxRegex.FindStringSubmatch(cur); len(cb) > 2 {
+			isChecked := strings.ToLower(cb[1]) == "x"
+			items = append(items, RichListItem{
+				Label:       "•",
+				HasCheckbox: true,
+				IsChecked:   isChecked,
+				Blocks:      []RichBlock{{Type: BlockParagraph, Text: ParseRichInline(strings.TrimSpace(cb[2]))}},
+			})
+			i++
+		} else if bl := bulletRegex.FindStringSubmatch(cur); len(bl) > 1 {
+			items = append(items, RichListItem{
+				Label:  "•",
+				Blocks: []RichBlock{{Type: BlockParagraph, Text: ParseRichInline(strings.TrimSpace(bl[1]))}},
+			})
+			i++
+		} else {
+			break
+		}
+	}
+	return RichBlock{Type: BlockList, Items: items}, i, true
+}
+
+// parseParagraphBlock 聚合普通段落行，遇到其它块起始行即停止
+func parseParagraphBlock(lines []string, i int) (RichBlock, int) {
+	var paraLines []string
+	for i < len(lines) {
+		cur := strings.TrimSpace(lines[i])
+		if cur == "" || headingRegex.MatchString(cur) || isDividerLine(cur) ||
+			strings.HasPrefix(cur, ">") ||
+			(strings.HasPrefix(cur, "|") && strings.Contains(cur[1:], "|")) ||
+			checkboxRegex.MatchString(cur) || bulletRegex.MatchString(cur) {
+			break
+		}
+		if _, _, isMath := tryParseBlockMath(lines, i); isMath {
+			break
+		}
+		paraLines = append(paraLines, cur)
+		i++
+	}
+	if len(paraLines) == 0 {
+		return RichBlock{}, i
+	}
+	return RichBlock{
+		Type: BlockParagraph,
+		Text: ParseRichInline(strings.Join(paraLines, "\n")),
+	}, i
 }

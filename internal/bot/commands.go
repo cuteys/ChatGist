@@ -370,85 +370,98 @@ func (b *Bot) handleStatus(msg *telegram.Message) {
 	var sb strings.Builder
 	sb.WriteString("🤖 机器人运行状态正常\n")
 
-	if isSuper {
+	switch {
+	case isSuper:
 		sb.WriteString("👑 身份：系统超级管理员\n")
-
-		// 1. 数据库存储统计
-		stats, err := b.storage.GetDatabaseStorageStats()
-		if err == nil && stats != nil {
-			sb.WriteString("\n💾 数据库存储统计：\n")
-			sb.WriteString(fmt.Sprintf("• 数据库总大小：%s\n", formatBytes(stats.TotalBytes)))
-			sb.WriteString(fmt.Sprintf("• 数据库总消息：文本 %d 条 | 图片 %d 张\n", stats.TotalTextCount, stats.TotalImageCount))
-			sb.WriteString(fmt.Sprintf("• 统计群组总数：%d 个\n", len(stats.GroupStats)))
-			sb.WriteString(fmt.Sprintf("• 单群保留上限：文本 %d 条 | 图片 %d 张\n", b.cfg.LimitGroupMessages, b.cfg.LimitGroupImages))
-
-			if len(stats.GroupStats) > 0 {
-				sb.WriteString("\n👥 各群组消息与空间明细：\n")
-				for idx, g := range stats.GroupStats {
-					textCount := g.TotalCount - g.ImageCount
-					if textCount < 0 {
-						textCount = 0
-					}
-					groupName := g.GroupName
-					if strings.TrimSpace(groupName) == "" {
-						groupName = g.GroupID
-					}
-					sb.WriteString(fmt.Sprintf("%d. 「%s」\n", idx+1, html.EscapeString(groupName)))
-					sb.WriteString(fmt.Sprintf("   • 文本消息：%d 条 | 图片：%d 张\n", textCount, g.ImageCount))
-					sb.WriteString(fmt.Sprintf("   • 占用空间：%s\n", formatBytes(g.EstimatedBytes)))
-				}
-			} else {
-				sb.WriteString("\n👥 各群组明细：暂无群组消息记录\n")
-			}
-		}
-
-		// 2. 系统连通性诊断
-		aiLatencyText := "未配置"
-		if b.cfg.AIAPIKey != "" {
-			aiStart := time.Now()
-			req, reqErr := http.NewRequestWithContext(context.Background(), "GET", strings.TrimRight(b.cfg.AIBaseURL, "/")+"/models", nil)
-			if reqErr != nil {
-				aiLatencyText = "配置地址无效"
-			} else {
-				req.Header.Set("Authorization", "Bearer "+b.cfg.AIAPIKey)
-				client := &http.Client{Timeout: 5 * time.Second}
-				res, err := client.Do(req)
-				aiLatency := time.Since(aiStart).Milliseconds()
-				if err == nil {
-					_ = res.Body.Close()
-					if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusUnauthorized {
-						aiLatencyText = fmt.Sprintf("正常 (%dms)", aiLatency)
-					} else {
-						aiLatencyText = fmt.Sprintf("异常 (%d, %dms)", res.StatusCode, aiLatency)
-					}
-				} else {
-					aiLatencyText = "连接超时/异常"
-				}
-			}
-		}
-
+		sb.WriteString(b.buildStorageStatsText())
 		sb.WriteString("\n⚡ 系统连通性诊断：\n")
-		sb.WriteString(fmt.Sprintf("• AI 接口状态：%s\n", aiLatencyText))
-
-	} else if isAdmin {
+		sb.WriteString(fmt.Sprintf("• AI 接口状态：%s\n", b.probeAIStatus()))
+	case isAdmin:
 		sb.WriteString("🛡️ 身份：数据库管理员\n\n")
 		sb.WriteString("⚡ 指令配额：无限制（特权用户）\n")
-
-	} else {
+	default:
 		sb.WriteString("👤 身份：普通用户\n\n")
-		quotaStatus, quotaErr := b.quota.GetUserQuotaStatus(userID)
-		if quotaErr != nil {
-			sb.WriteString("📊 今日使用配额：查询失败\n")
-		} else if quotaStatus != nil {
-			sb.WriteString(fmt.Sprintf("📊 今日使用配额（次日 00:00 自动刷新）：\n• 总结 (/summary): %d/%d 次\n• 问答 (/ask): %d/%d 次\n• 检索 (/query): %d/%d 次\n",
-				quotaStatus.Summary.Current, quotaStatus.Summary.Limit,
-				quotaStatus.Ask.Current, quotaStatus.Ask.Limit,
-				quotaStatus.Query.Current, quotaStatus.Query.Limit,
-			))
-		}
+		sb.WriteString(b.buildQuotaText(userID))
 	}
 
 	_, _ = b.tg.SendMessage(msg.Chat.ID, sb.String(), "HTML", msg.MessageID, nil)
+}
+
+// buildStorageStatsText 拼装超级管理员可见的数据库存储统计段落
+func (b *Bot) buildStorageStatsText() string {
+	stats, err := b.storage.GetDatabaseStorageStats()
+	if err != nil || stats == nil {
+		return ""
+	}
+
+	var sb strings.Builder
+	sb.WriteString("\n💾 数据库存储统计：\n")
+	sb.WriteString(fmt.Sprintf("• 数据库总大小：%s\n", formatBytes(stats.TotalBytes)))
+	sb.WriteString(fmt.Sprintf("• 数据库总消息：文本 %d 条 | 图片 %d 张\n", stats.TotalTextCount, stats.TotalImageCount))
+	sb.WriteString(fmt.Sprintf("• 统计群组总数：%d 个\n", len(stats.GroupStats)))
+	sb.WriteString(fmt.Sprintf("• 单群保留上限：文本 %d 条 | 图片 %d 张\n", b.cfg.LimitGroupMessages, b.cfg.LimitGroupImages))
+
+	if len(stats.GroupStats) == 0 {
+		sb.WriteString("\n👥 各群组明细：暂无群组消息记录\n")
+		return sb.String()
+	}
+
+	sb.WriteString("\n👥 各群组消息与空间明细：\n")
+	for idx, g := range stats.GroupStats {
+		textCount := g.TotalCount - g.ImageCount
+		if textCount < 0 {
+			textCount = 0
+		}
+		groupName := g.GroupName
+		if strings.TrimSpace(groupName) == "" {
+			groupName = g.GroupID
+		}
+		sb.WriteString(fmt.Sprintf("%d. 「%s」\n", idx+1, html.EscapeString(groupName)))
+		sb.WriteString(fmt.Sprintf("   • 文本消息：%d 条 | 图片：%d 张\n", textCount, g.ImageCount))
+		sb.WriteString(fmt.Sprintf("   • 占用空间：%s\n", formatBytes(g.EstimatedBytes)))
+	}
+	return sb.String()
+}
+
+// probeAIStatus 探测上游模型接口连通性与延迟
+func (b *Bot) probeAIStatus() string {
+	if b.cfg.AIAPIKey == "" {
+		return "未配置"
+	}
+
+	aiStart := time.Now()
+	req, reqErr := http.NewRequestWithContext(context.Background(), "GET", strings.TrimRight(b.cfg.AIBaseURL, "/")+"/models", nil)
+	if reqErr != nil {
+		return "配置地址无效"
+	}
+	req.Header.Set("Authorization", "Bearer "+b.cfg.AIAPIKey)
+	client := &http.Client{Timeout: 5 * time.Second}
+	res, err := client.Do(req)
+	aiLatency := time.Since(aiStart).Milliseconds()
+	if err != nil {
+		return "连接超时/异常"
+	}
+	_ = res.Body.Close()
+	if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusUnauthorized {
+		return fmt.Sprintf("正常 (%dms)", aiLatency)
+	}
+	return fmt.Sprintf("异常 (%d, %dms)", res.StatusCode, aiLatency)
+}
+
+// buildQuotaText 拼装普通用户的今日配额段落
+func (b *Bot) buildQuotaText(userID string) string {
+	quotaStatus, quotaErr := b.quota.GetUserQuotaStatus(userID)
+	if quotaErr != nil {
+		return "📊 今日使用配额：查询失败\n"
+	}
+	if quotaStatus == nil {
+		return ""
+	}
+	return fmt.Sprintf("📊 今日使用配额（次日 00:00 自动刷新）：\n• 总结 (/summary): %d/%d 次\n• 问答 (/ask): %d/%d 次\n• 检索 (/query): %d/%d 次\n",
+		quotaStatus.Summary.Current, quotaStatus.Summary.Limit,
+		quotaStatus.Ask.Current, quotaStatus.Ask.Limit,
+		quotaStatus.Query.Current, quotaStatus.Query.Limit,
+	)
 }
 
 func (b *Bot) handleHelp(msg *telegram.Message) {
