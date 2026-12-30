@@ -105,8 +105,6 @@ CREATE TABLE IF NOT EXISTS ProcessedUpdates (
 CREATE INDEX IF NOT EXISTS idx_processed_updates_created_at
 	ON ProcessedUpdates(createdAt);
 
-DROP TABLE IF EXISTS SummaryCheckpoints;
-DROP TABLE IF EXISTS SummarySegments;
 `
 
 func New(dbPath string) (*Storage, error) {

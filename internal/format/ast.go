@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cuteys/ChatGist/internal/storage"
+	"github.com/cuteys/ChatGist/internal/telegram"
 )
 
 type RichBlockType string
@@ -241,11 +242,6 @@ func BuildQueryRichBlocks(keyword string, totalCount int, pageResults []*storage
 		},
 	}
 
-	cleanGroupID := func(gid string) string {
-		gid = strings.TrimPrefix(gid, "-100")
-		return strings.TrimPrefix(gid, "-")
-	}
-
 	for idx, r := range pageResults {
 		globalIdx := (page-1)*pageSize + idx + 1
 		rawContent := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(r.Content, "\r", " "), "\n", " "))
@@ -270,7 +266,7 @@ func BuildQueryRichBlocks(keyword string, totalCount int, pageResults []*storage
 
 		var contentCell interface{} = preview
 		if r.MessageID > 0 && r.GroupID != "" {
-			link := fmt.Sprintf("https://t.me/c/%s/%d", cleanGroupID(r.GroupID), r.MessageID)
+			link := fmt.Sprintf("https://t.me/c/%s/%d", telegram.CleanGroupID(r.GroupID), r.MessageID)
 			contentCell = map[string]interface{}{
 				"type": "url",
 				"text": preview,

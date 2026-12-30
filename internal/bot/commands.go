@@ -204,21 +204,13 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 				Size: 6,
 				Text: map[string]interface{}{
 					"type": "code",
-					"text": displayModel(b.cfg.AIModel),
+					"text": format.DisplayModel(b.cfg.AIModel),
 				},
 			},
 		)
 
 		_ = b.sendRichMessage(msg.Chat.ID, blocks, raw, msg.MessageID, nil)
 	}()
-}
-
-// displayModel 展示用模型名，隐藏路由前缀只留模型本体
-func displayModel(model string) string {
-	if i := strings.Index(model, "/"); i >= 0 {
-		return model[i+1:]
-	}
-	return model
 }
 
 func (b *Bot) handleAsk(msg *telegram.Message) {
@@ -335,7 +327,7 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 				Size: 6,
 				Text: map[string]interface{}{
 					"type": "code",
-					"text": displayModel(b.cfg.AIModel),
+					"text": format.DisplayModel(b.cfg.AIModel),
 				},
 			},
 		)

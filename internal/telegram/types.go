@@ -29,12 +29,6 @@ type PhotoSize struct {
 	FileSize int64  `json:"file_size,omitempty"`
 }
 
-type Voice struct {
-	FileID   string `json:"file_id"`
-	Duration int    `json:"duration"`
-	FileSize int64  `json:"file_size,omitempty"`
-}
-
 type ForwardOrigin struct {
 	Type           string `json:"type"` // 消息转发来源类型
 	SenderUser     *User  `json:"sender_user,omitempty"`
@@ -52,12 +46,10 @@ type Message struct {
 	Text              string         `json:"text,omitempty"`
 	Caption           string         `json:"caption,omitempty"`
 	Photo             []PhotoSize    `json:"photo,omitempty"`
-	Voice             *Voice         `json:"voice,omitempty"`
 	ReplyToMessage    *Message       `json:"reply_to_message,omitempty"`
 	ForwardOrigin     *ForwardOrigin `json:"forward_origin,omitempty"`
 	ForwardFrom       *User          `json:"forward_from,omitempty"`
 	ForwardSenderName string         `json:"forward_sender_name,omitempty"`
-	ForwardFromChat   *Chat          `json:"forward_from_chat,omitempty"`
 }
 
 type CallbackQuery struct {

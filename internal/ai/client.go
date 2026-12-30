@@ -467,10 +467,7 @@ func summaryNotice(index, total int, quoteNotice string) string {
 }
 
 func (c *Client) SummarizeChat(ctx context.Context, messages []*storage.Message, quoteNotice string) (string, error) {
-	prompt := c.cfg.SystemPromptSummary
-	if prompt == "" {
-		prompt = DefaultSystemPromptSummary
-	}
+	prompt := c.summaryPrompt()
 
 	parts := c.BuildChatHistoryParts(messages)
 	raw, err := c.CallChatModelWithReasoningRetry(ctx, prompt, parts, summaryNotice(1, 1, quoteNotice))
@@ -551,10 +548,7 @@ func (c *Client) SummarizeChunksDigests(ctx context.Context, messages []*storage
 
 // SummarizeDigests 将各分段摘要合并为最终日报，走完整的用户排版提示词
 func (c *Client) SummarizeDigests(ctx context.Context, quoteNotice string, digests []string) (string, error) {
-	prompt := c.cfg.SystemPromptSummary
-	if prompt == "" {
-		prompt = DefaultSystemPromptSummary
-	}
+	prompt := c.summaryPrompt()
 
 	userQ := fmt.Sprintf("%s\n\n以下是一天内各分段的摘要，请合并为一份最终总结，链接沿用摘要中已有的真实链接：\n\n%s",
 		quoteNotice, strings.Join(digests, "\n\n---\n\n"))
@@ -575,6 +569,13 @@ func (c *Client) chunkSize() int {
 	return 300
 }
 
+func (c *Client) summaryPrompt() string {
+	if c.cfg.SystemPromptSummary != "" {
+		return c.cfg.SystemPromptSummary
+	}
+	return DefaultSystemPromptSummary
+}
+
 func (c *Client) summaryChunkPrompt() string {
 	if c.cfg.SystemPromptSummaryChunk != "" {
 		return c.cfg.SystemPromptSummaryChunk
@@ -582,11 +583,15 @@ func (c *Client) summaryChunkPrompt() string {
 	return DefaultSystemPromptSummaryChunk
 }
 
-func (c *Client) AskChat(ctx context.Context, messages []*storage.Message, anchorMsgID int64, question, contextInfo string) (string, error) {
-	prompt := c.cfg.SystemPromptAsk
-	if prompt == "" {
-		prompt = DefaultSystemPromptAsk
+func (c *Client) askPrompt() string {
+	if c.cfg.SystemPromptAsk != "" {
+		return c.cfg.SystemPromptAsk
 	}
+	return DefaultSystemPromptAsk
+}
+
+func (c *Client) AskChat(ctx context.Context, messages []*storage.Message, anchorMsgID int64, question, contextInfo string) (string, error) {
+	prompt := c.askPrompt()
 
 	parts := c.buildParts(messages, anchorMsgID)
 	userQ := question

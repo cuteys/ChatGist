@@ -226,3 +226,25 @@ func TestCallChatModelAbortsOnCanceledContextDuringRetry(t *testing.T) {
 		t.Fatalf("aborted retry took %v, expected fast return", elapsed)
 	}
 }
+
+func TestPromptFallbackMethods(t *testing.T) {
+	empty := New(&config.Config{})
+	if empty.summaryPrompt() != DefaultSystemPromptSummary {
+		t.Errorf("summaryPrompt fallback mismatch: %q", empty.summaryPrompt())
+	}
+	if empty.summaryChunkPrompt() != DefaultSystemPromptSummaryChunk {
+		t.Errorf("summaryChunkPrompt fallback mismatch: %q", empty.summaryChunkPrompt())
+	}
+	if empty.askPrompt() != DefaultSystemPromptAsk {
+		t.Errorf("askPrompt fallback mismatch: %q", empty.askPrompt())
+	}
+
+	custom := New(&config.Config{
+		SystemPromptSummary:      "summary-custom",
+		SystemPromptSummaryChunk: "chunk-custom",
+		SystemPromptAsk:          "ask-custom",
+	})
+	if custom.summaryPrompt() != "summary-custom" || custom.summaryChunkPrompt() != "chunk-custom" || custom.askPrompt() != "ask-custom" {
+		t.Errorf("custom prompts not honored: %q %q %q", custom.summaryPrompt(), custom.summaryChunkPrompt(), custom.askPrompt())
+	}
+}
