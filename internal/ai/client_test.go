@@ -53,19 +53,19 @@ func TestBuildChatRequestEffortBranch(t *testing.T) {
 	messages := []openai.ChatCompletionMessage{{Role: openai.ChatMessageRoleSystem, Content: "sys"}}
 
 	plain := buildChatRequest("gemini-2.5-pro", messages, "none", false)
-	if plain.MaxTokens != 8192 || plain.MaxCompletionTokens != 0 || plain.ReasoningEffort != "" {
+	if plain.MaxTokens != maxOutputTokens || plain.MaxCompletionTokens != 0 || plain.ReasoningEffort != "" {
 		t.Errorf("effort none on plain model: tokens=%d completion=%d effort=%q",
 			plain.MaxTokens, plain.MaxCompletionTokens, plain.ReasoningEffort)
 	}
 
 	withEffort := buildChatRequest("gemini-2.5-pro", messages, "high", false)
-	if withEffort.MaxCompletionTokens != 8192 || withEffort.MaxTokens != 0 || withEffort.ReasoningEffort != "high" {
+	if withEffort.MaxCompletionTokens != maxOutputTokens || withEffort.MaxTokens != 0 || withEffort.ReasoningEffort != "high" {
 		t.Errorf("effort high: tokens=%d completion=%d effort=%q",
 			withEffort.MaxTokens, withEffort.MaxCompletionTokens, withEffort.ReasoningEffort)
 	}
 
 	reasoning := buildChatRequest("o3-mini", messages, "none", true)
-	if reasoning.MaxCompletionTokens != 8192 || reasoning.MaxTokens != 0 || reasoning.ReasoningEffort != "" {
+	if reasoning.MaxCompletionTokens != maxOutputTokens || reasoning.MaxTokens != 0 || reasoning.ReasoningEffort != "" {
 		t.Errorf("reasoning model with effort none: tokens=%d completion=%d effort=%q",
 			reasoning.MaxTokens, reasoning.MaxCompletionTokens, reasoning.ReasoningEffort)
 	}
@@ -246,5 +246,68 @@ func TestPromptFallbackMethods(t *testing.T) {
 	})
 	if custom.summaryPrompt() != "summary-custom" || custom.summaryChunkPrompt() != "chunk-custom" || custom.askPrompt() != "ask-custom" {
 		t.Errorf("custom prompts not honored: %q %q %q", custom.summaryPrompt(), custom.summaryChunkPrompt(), custom.askPrompt())
+	}
+}
+
+func TestCallChatModelContinuesTruncatedOutput(t *testing.T) {
+	var calls int32
+	client := newStubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n == 1 {
+			_, _ = io.WriteString(w, "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"第一段\"},\"finish_reason\":null}]}\n\n")
+			_, _ = io.WriteString(w, "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n")
+		} else {
+			_, _ = io.WriteString(w, "data: {\"id\":\"2\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"第二段\"},\"finish_reason\":null}]}\n\n")
+			_, _ = io.WriteString(w, "data: {\"id\":\"2\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}, config.Config{AIModel: "test-model", ReasoningEffort: "none"})
+
+	got, err := client.CallChatModelWithReasoningRetry(context.Background(), "sys", nil, "总结")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "第一段第二段" {
+		t.Fatalf("got %q want 第一段第二段", got)
+	}
+	if atomic.LoadInt32(&calls) != 2 {
+		t.Fatalf("expected 2 calls, got %d", calls)
+	}
+}
+
+func TestCallChatModelFailsWhenContinuationStillTruncated(t *testing.T) {
+	var calls int32
+	client := newStubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"半截\"},\"finish_reason\":\"length\"}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}, config.Config{AIModel: "test-model", ReasoningEffort: "none"})
+
+	_, err := client.CallChatModelWithReasoningRetry(context.Background(), "sys", nil, "总结")
+	if err == nil || !strings.Contains(err.Error(), "仍被截断") {
+		t.Fatalf("expected truncation error, got %v", err)
+	}
+	if atomic.LoadInt32(&calls) != int32(1+maxContinuations) {
+		t.Fatalf("expected %d calls, got %d", 1+maxContinuations, calls)
+	}
+}
+
+func TestCallChatModelIgnoresSSEKeepAliveComments(t *testing.T) {
+	client := newStubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, ": keep-alive\n\n")
+		_, _ = io.WriteString(w, ": keep-alive\n\n")
+		_, _ = io.WriteString(w, "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"正常\"},\"finish_reason\":null}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}, config.Config{AIModel: "test-model", ReasoningEffort: "none"})
+
+	got, err := client.CallChatModelWithReasoningRetry(context.Background(), "sys", nil, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "正常" {
+		t.Fatalf("got %q want 正常", got)
 	}
 }

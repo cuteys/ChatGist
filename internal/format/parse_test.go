@@ -58,3 +58,24 @@ func TestParseParagraphStopsAtDivider(t *testing.T) {
 		t.Fatalf("expected paragraph divider paragraph, got: %s", raw)
 	}
 }
+
+func TestUnclosedDetailsIsClosedAndParsed(t *testing.T) {
+	raw := "开头概述\n<details>\n<summary>议题一</summary>\n- 要点一\n- 要点二被打断"
+	blocks := AggregateMarkdownToRichBlocks(raw)
+
+	found := false
+	for _, b := range blocks {
+		if b.Type == BlockDetails && b.Summary == "议题一" {
+			found = true
+		}
+		if b.Type == BlockParagraph {
+			if text, ok := b.Text.(string); ok && strings.Contains(text, "<details>") {
+				t.Fatalf("details tag leaked into paragraph: %q", text)
+			}
+		}
+	}
+	if !found {
+		rawJSON, _ := json.Marshal(blocks)
+		t.Fatalf("expected parsed details block, got: %s", rawJSON)
+	}
+}

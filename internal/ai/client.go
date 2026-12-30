@@ -345,6 +345,14 @@ func isReasoningModel(model string) bool {
 		strings.Contains(model, "r1")
 }
 
+const (
+	maxOutputTokens  = 16384
+	maxContinuations = 2
+)
+
+// continuePrompt 让模型从截断处续写，避免重复已输出内容
+const continuePrompt = "你的上一条回复因长度上限被截断。请直接从被截断的位置接着写下去，保持原有 Markdown 与标签结构完整，不要重复已输出的内容，也不要重新开头。"
+
 func buildChatRequest(model string, messages []openai.ChatCompletionMessage, effort string, reasoningModel bool) openai.ChatCompletionRequest {
 	req := openai.ChatCompletionRequest{
 		Model:    model,
@@ -353,14 +361,53 @@ func buildChatRequest(model string, messages []openai.ChatCompletionMessage, eff
 	}
 
 	if effort != "none" || reasoningModel {
-		req.MaxCompletionTokens = 8192
+		req.MaxCompletionTokens = maxOutputTokens
 		if effort != "none" {
 			req.ReasoningEffort = effort
 		}
 	} else {
-		req.MaxTokens = 8192
+		req.MaxTokens = maxOutputTokens
 	}
 	return req
+}
+
+// continueTruncated 续写被长度上限截断的输出，拼接完整后才返回，续写仍失败则报错不交付半截
+func (c *Client) continueTruncated(ctx context.Context, messages []openai.ChatCompletionMessage, partial, effort string, reasoningModel bool) (string, error) {
+	var sb strings.Builder
+	sb.WriteString(partial)
+
+	for round := 0; round < maxContinuations; round++ {
+		nextMessages := make([]openai.ChatCompletionMessage, 0, len(messages)+2)
+		nextMessages = append(nextMessages, messages...)
+		nextMessages = append(nextMessages,
+			openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: sb.String()},
+			openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: continuePrompt},
+		)
+
+		stream, err := c.client.CreateChatCompletionStream(ctx, buildChatRequest(c.cfg.AIModel, nextMessages, effort, reasoningModel))
+		if err != nil {
+			return "", fmt.Errorf("续写请求失败: %w", err)
+		}
+		outcome := readChatStream(stream)
+		stream.Close()
+
+		if outcome.contentFilter {
+			return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: 内容触发安全过滤策略")
+		}
+		if outcome.streamErr != nil {
+			return "", fmt.Errorf("续写读取失败: %w", outcome.streamErr)
+		}
+		if outcome.content == "" {
+			break
+		}
+
+		sb.WriteString(outcome.content)
+		if !outcome.lengthTruncated {
+			return sb.String(), nil
+		}
+	}
+
+	return "", fmt.Errorf("AI 输出续写 %d 次后仍被截断", maxContinuations)
 }
 
 func readChatStream(stream *openai.ChatCompletionStream) streamOutcome {
@@ -447,7 +494,8 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 
 		if outcome.streamErr == nil && outcome.content != "" {
 			if outcome.lengthTruncated {
-				log.Printf("[AI] output hit token limit, content truncated")
+				log.Printf("[AI] output hit token limit, continuing truncated output")
+				return c.continueTruncated(ctx, messages, outcome.content, effort, reasoningModel)
 			}
 			return outcome.content, nil
 		}

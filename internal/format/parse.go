@@ -340,11 +340,22 @@ func ParseRichMessageResponse(raw string) []RichBlock {
 	return AggregateMarkdownToRichBlocks(clean)
 }
 
+// closeUnclosedDetails 给被截断输出里没收口的抽屉补上闭合标签，避免整段退化成普通文本
+func closeUnclosedDetails(raw string) string {
+	lower := strings.ToLower(raw)
+	unclosed := strings.Count(lower, "<details>") - strings.Count(lower, "</details>")
+	if unclosed > 0 {
+		return raw + strings.Repeat("</details>", unclosed)
+	}
+	return raw
+}
+
 func AggregateMarkdownToRichBlocks(content string) []RichBlock {
 	raw := strings.TrimSpace(content)
 	if strings.HasPrefix(raw, "```") {
 		raw = CleanCodeFences(raw)
 	}
+	raw = closeUnclosedDetails(raw)
 
 	// 1. 若包含 <details><summary> 标签，切分处理
 	if strings.Contains(strings.ToLower(raw), "<details>") && strings.Contains(strings.ToLower(raw), "</details>") {
