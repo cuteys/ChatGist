@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS SummarySegments (
 );
 CREATE INDEX IF NOT EXISTS idx_summary_segments_group_day
 	ON SummarySegments(groupId, day);
+CREATE INDEX IF NOT EXISTS idx_summary_segments_group_start
+	ON SummarySegments(groupId, startTime);
 `
 
 func New(dbPath string) (*Storage, error) {
@@ -342,31 +344,32 @@ func (s *Storage) GetMessagesBetween(groupID string, startTime, endTime int64) (
 	return list, nil
 }
 
-// CountMessagesSince 统计某时间戳之后的消息条数（供冷场巡检判断积压量）
-func (s *Storage) CountMessagesSince(groupID string, sinceTS int64) (int, error) {
+// CountMessagesSince 统计断点（时间戳+消息ID 元组）之后的消息条数，供冷场巡检判断积压量
+func (s *Storage) CountMessagesSince(groupID string, sinceTS, sinceMsgID int64) (int, error) {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
 
 	var count int
 	err := s.db.QueryRow(
-		"SELECT COUNT(*) FROM Messages WHERE groupId = ? AND timeStamp > ?",
-		groupID, sinceTS,
+		`SELECT COUNT(*) FROM Messages
+		 WHERE groupId = ? AND (timeStamp > ? OR (timeStamp = ? AND messageId > ?))`,
+		groupID, sinceTS, sinceTS, sinceMsgID,
 	).Scan(&count)
 	return count, err
 }
 
-// GetMessagesSince 拉取某时间戳之后最早的一批消息（正序，供分片总结消费）
-func (s *Storage) GetMessagesSince(groupID string, sinceTS int64, limit int) ([]*Message, error) {
+// GetMessagesSince 拉取断点之后最早的一批消息（正序，供分片总结消费）
+func (s *Storage) GetMessagesSince(groupID string, sinceTS, sinceMsgID int64, limit int) ([]*Message, error) {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
 
 	rows, err := s.db.Query(
 		`SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
 		 FROM Messages
-		 WHERE groupId = ? AND timeStamp > ?
-		 ORDER BY timeStamp ASC
+		 WHERE groupId = ? AND (timeStamp > ? OR (timeStamp = ? AND messageId > ?))
+		 ORDER BY timeStamp ASC, messageId ASC
 		 LIMIT ?`,
-		groupID, sinceTS, limit,
+		groupID, sinceTS, sinceTS, sinceMsgID, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -400,7 +403,7 @@ func (s *Storage) GetSummaryCheckpoint(groupID string) (int64, int64, error) {
 	return lastMsgID, lastTS, err
 }
 
-// UpdateSummaryCheckpoint 推进群组总结断点
+// UpdateSummaryCheckpoint 推进群组总结断点，带单调保护防止并发回拨
 func (s *Storage) UpdateSummaryCheckpoint(groupID string, lastMsgID, lastTS int64) error {
 	s.mux.Lock()
 	defer s.mux.Unlock()
@@ -408,19 +411,26 @@ func (s *Storage) UpdateSummaryCheckpoint(groupID string, lastMsgID, lastTS int6
 	_, err := s.db.Exec(
 		`INSERT INTO SummaryCheckpoints (groupId, lastMsgId, lastTimeStamp)
 		 VALUES (?, ?, ?)
-		 ON CONFLICT(groupId) DO UPDATE SET lastMsgId = excluded.lastMsgId, lastTimeStamp = excluded.lastTimeStamp`,
+		 ON CONFLICT(groupId) DO UPDATE SET lastMsgId = excluded.lastMsgId, lastTimeStamp = excluded.lastTimeStamp
+		 WHERE excluded.lastTimeStamp > lastTimeStamp`,
 		groupID, lastMsgID, lastTS,
 	)
 	return err
 }
 
-// SaveSummarySegment 保存一段增量分段摘要
-func (s *Storage) SaveSummarySegment(seg *SummarySegment) error {
+// SaveSummarySegmentWithCheckpoint 在单事务内保存分段摘要并推进断点，任一失败整体回滚
+func (s *Storage) SaveSummarySegmentWithCheckpoint(seg *SummarySegment, lastMsgID, lastTS int64) error {
 	s.mux.Lock()
 	defer s.mux.Unlock()
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	seg.CreatedAt = time.Now().UnixMilli()
-	res, err := s.db.Exec(
+	res, err := tx.Exec(
 		`INSERT INTO SummarySegments (groupId, day, msgCount, startTime, endTime, summary, createdAt)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		seg.GroupID, seg.Day, seg.MsgCount, seg.StartTime, seg.EndTime, seg.Summary, seg.CreatedAt,
@@ -431,10 +441,39 @@ func (s *Storage) SaveSummarySegment(seg *SummarySegment) error {
 	if seg.ID, err = res.LastInsertId(); err != nil {
 		seg.ID = 0
 	}
-	return nil
+
+	if _, err = tx.Exec(
+		`INSERT INTO SummaryCheckpoints (groupId, lastMsgId, lastTimeStamp)
+		 VALUES (?, ?, ?)
+		 ON CONFLICT(groupId) DO UPDATE SET lastMsgId = excluded.lastMsgId, lastTimeStamp = excluded.lastTimeStamp
+		 WHERE excluded.lastTimeStamp > lastTimeStamp`,
+		seg.GroupID, lastMsgID, lastTS,
+	); err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }
 
-// GetSummarySegmentsBetween 拉取时间窗内的分段摘要（按起始时间正序）
+// DeleteSummarySegmentsByIDs 删除已被日报成功合并消费的分段
+func (s *Storage) DeleteSummarySegmentsByIDs(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	s.mux.Lock()
+	defer s.mux.Unlock()
+
+	placeholders := strings.Repeat("?,", len(ids))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]interface{}, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	_, err := s.db.Exec("DELETE FROM SummarySegments WHERE id IN ("+placeholders+")", args...)
+	return err
+}
+
+// GetSummarySegmentsBetween 拉取与时间窗存在交集的分段摘要（按起始时间正序）
 func (s *Storage) GetSummarySegmentsBetween(groupID string, startTime, endTime int64) ([]*SummarySegment, error) {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
@@ -442,7 +481,7 @@ func (s *Storage) GetSummarySegmentsBetween(groupID string, startTime, endTime i
 	rows, err := s.db.Query(
 		`SELECT id, groupId, day, msgCount, startTime, endTime, summary, createdAt
 		 FROM SummarySegments
-		 WHERE groupId = ? AND startTime >= ? AND startTime <= ?
+		 WHERE groupId = ? AND endTime >= ? AND startTime <= ?
 		 ORDER BY startTime ASC`,
 		groupID, startTime, endTime,
 	)

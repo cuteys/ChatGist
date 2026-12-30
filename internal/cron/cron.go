@@ -284,7 +284,7 @@ func (r *Runner) buildDailySummary(ctx context.Context, groupID, groupName strin
 		return raw, quoteNotice, nil
 	}
 
-	segments, err := r.storage.GetSummarySegmentsBetween(groupID, windowStart, windowEnd)
+	segments, err := r.storage.GetSummarySegmentsBetween(groupID, windowStart-24*3600*1000, windowEnd)
 	if err != nil {
 		return "", "", err
 	}
@@ -323,21 +323,50 @@ func (r *Runner) buildDailySummary(ctx context.Context, groupID, groupName strin
 	}
 
 	var digests []string
+	var consumedIDs []int64
 	for _, seg := range segments {
 		digests = append(digests, seg.Summary)
+		consumedIDs = append(consumedIDs, seg.ID)
 	}
 
 	if len(remainder) > 0 {
-		reqCtx, cancel := context.WithTimeout(ctx, 300*time.Second)
-		remDigests, err := r.ai.SummarizeChunksDigests(reqCtx, remainder, quoteNotice)
-		cancel()
-		if err != nil {
-			r.notifySuperAdminsError("每日定时总结分段 (00:00 Cron)", groupID, groupName, ai.CalcDiagnostics(remainder).Format(), err)
-			return "", "", err
+		// 剩余消息按片出中间摘要，逐片与断点同事务落库，合并失败次日可重试不丢失
+		chunkSize := r.summaryChunkSize()
+		chunkCount := (len(remainder) + chunkSize - 1) / chunkSize
+		reqCtx, cancel := context.WithTimeout(ctx, 180*time.Second*time.Duration(chunkCount)+60*time.Second)
+		var remDigests []string
+		for i := 0; i < len(remainder); i += chunkSize {
+			end := i + chunkSize
+			if end > len(remainder) {
+				end = len(remainder)
+			}
+			part := remainder[i:end]
+
+			remDigests, err = r.ai.SummarizeChunksDigests(reqCtx, part, quoteNotice)
+			if err != nil {
+				cancel()
+				r.notifySuperAdminsError("每日定时总结分段 (00:00 Cron)", groupID, groupName, ai.CalcDiagnostics(remainder).Format(), err)
+				return "", "", err
+			}
+
+			lastPart := part[len(part)-1]
+			seg := &storage.SummarySegment{
+				GroupID:   groupID,
+				Day:       beijingDate(part[0].TimeStamp),
+				MsgCount:  len(part),
+				StartTime: part[0].TimeStamp,
+				EndTime:   lastPart.TimeStamp,
+				Summary:   strings.Join(remDigests, "\n\n---\n\n"),
+			}
+			if err := r.storage.SaveSummarySegmentWithCheckpoint(seg, lastPart.MessageID, lastPart.TimeStamp); err != nil {
+				cancel()
+				log.Printf("[Cron] Failed to save remainder segment for %s: %v", groupName, err)
+				return "", "", err
+			}
+			digests = append(digests, seg.Summary)
+			consumedIDs = append(consumedIDs, seg.ID)
 		}
-		digests = append(digests, remDigests...)
-		// 推进断点，避免冷场巡检重复总结这部分消息
-		r.advanceCheckpointPast(groupID, remainder)
+		cancel()
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
@@ -346,6 +375,11 @@ func (r *Runner) buildDailySummary(ctx context.Context, groupID, groupName strin
 	if err != nil {
 		r.notifySuperAdminsError("每日定时总结合并 (00:00 Cron)", groupID, groupName, "", err)
 		return "", "", err
+	}
+
+	// 日报合并成功后才消费分段；失败时分段保留，次日窗口仍可重试
+	if err := r.storage.DeleteSummarySegmentsByIDs(consumedIDs); err != nil {
+		log.Printf("[Cron] Failed to prune consumed segments for %s: %v", groupID, err)
 	}
 	return raw, quoteNotice, nil
 }

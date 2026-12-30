@@ -69,12 +69,12 @@ func (r *Runner) patrolIdleGroups(ctx context.Context) {
 			continue
 		}
 
-		count, err := r.storage.CountMessagesSince(g.GroupID, cpTS)
+		count, err := r.storage.CountMessagesSince(g.GroupID, cpTS, cpMsgID)
 		if err != nil || count < r.cfg.SummaryIdleMinMessages {
 			continue // 积压不足，不值得单独起一次请求
 		}
 
-		chunk, err := r.storage.GetMessagesSince(g.GroupID, cpTS, r.summaryChunkSize())
+		chunk, err := r.storage.GetMessagesSince(g.GroupID, cpTS, cpMsgID, r.summaryChunkSize())
 		if err != nil || len(chunk) == 0 {
 			continue
 		}
@@ -89,22 +89,18 @@ func (r *Runner) patrolIdleGroups(ctx context.Context) {
 			continue // 断点不推进，下次巡检自动重试
 		}
 
+		lastChunk := chunk[len(chunk)-1]
 		seg := &storage.SummarySegment{
 			GroupID:   g.GroupID,
 			Day:       beijingDate(chunk[0].TimeStamp),
 			MsgCount:  len(chunk),
 			StartTime: chunk[0].TimeStamp,
-			EndTime:   chunk[len(chunk)-1].TimeStamp,
+			EndTime:   lastChunk.TimeStamp,
 			Summary:   strings.Join(digests, "\n\n---\n\n"),
 		}
-		if err := r.storage.SaveSummarySegment(seg); err != nil {
+		// 分段落库与断点推进在同一事务内，避免「已存分段但断点未推进」导致的重复分段
+		if err := r.storage.SaveSummarySegmentWithCheckpoint(seg, lastChunk.MessageID, lastChunk.TimeStamp); err != nil {
 			log.Printf("[IdlePatrol] Failed to save segment for %s: %v", g.GroupID, err)
-			continue
-		}
-
-		lastChunk := chunk[len(chunk)-1]
-		if err := r.storage.UpdateSummaryCheckpoint(g.GroupID, lastChunk.MessageID, lastChunk.TimeStamp); err != nil {
-			log.Printf("[IdlePatrol] Failed to advance checkpoint for %s: %v", g.GroupID, err)
 			continue
 		}
 		log.Printf("[IdlePatrol] Group %s: summarized %d messages (checkpoint -> %s)",
@@ -121,5 +117,5 @@ func (r *Runner) summaryChunkSize() int {
 	if r.cfg.SummaryChunkSize > 0 {
 		return r.cfg.SummaryChunkSize
 	}
-	return 400
+	return 300
 }

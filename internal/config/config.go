@@ -95,7 +95,7 @@ func Load() *Config {
 		ReasoningEffort:        getEnv("REASONING_EFFORT", "medium"),
 		ReasoningFallback:      getEnvBool("REASONING_FALLBACK", true),
 		LimitRequestImages:     getEnvInt("LIMIT_REQUEST_IMAGES", 10),
-		SummaryChunkSize:       getEnvInt("SUMMARY_CHUNK_SIZE", 400),
+		SummaryChunkSize:       getEnvInt("SUMMARY_CHUNK_SIZE", 300),
 		SummaryIdleMinutes:     getEnvInt("SUMMARY_IDLE_MINUTES", 30),
 		SummaryIdleMinMessages: getEnvInt("SUMMARY_IDLE_MIN_MESSAGES", 200),
 		SystemPromptSummaryChunk: getEnv("SYSTEM_PROMPT_SUMMARY_CHUNK", ""),

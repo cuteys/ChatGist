@@ -476,7 +476,7 @@ func (c *Client) chunkSize() int {
 	if c.cfg.SummaryChunkSize > 0 {
 		return c.cfg.SummaryChunkSize
 	}
-	return 400
+	return 300
 }
 
 func (c *Client) summaryChunkPrompt() string {

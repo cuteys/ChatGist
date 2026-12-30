@@ -149,7 +149,7 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 		// 依据分片数量放宽整体超时：每片约 60-90 秒，另加合并请求与网络余量
 		chunkSize := b.cfg.SummaryChunkSize
 		if chunkSize <= 0 {
-			chunkSize = 400
+			chunkSize = 300
 		}
 		chunkCount := (len(messages) + chunkSize - 1) / chunkSize
 		totalTimeout := 300*time.Second + time.Duration(chunkCount)*90*time.Second
