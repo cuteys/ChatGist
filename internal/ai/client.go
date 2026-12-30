@@ -418,6 +418,74 @@ func (c *Client) SummarizeChat(ctx context.Context, messages []*storage.Message,
 	return raw, nil
 }
 
+// SummarizeChatChunked 分片总结管线：超过单片上限时逐片总结再合并，单片则退回单请求
+func (c *Client) SummarizeChatChunked(ctx context.Context, messages []*storage.Message, quoteNotice string) (string, error) {
+	if len(messages) <= c.chunkSize() {
+		return c.SummarizeChat(ctx, messages, quoteNotice)
+	}
+
+	digests, err := c.SummarizeChunksDigests(ctx, messages, quoteNotice)
+	if err != nil {
+		return "", err
+	}
+	return c.SummarizeDigests(ctx, quoteNotice, digests)
+}
+
+// SummarizeChunksDigests 仅产出各分片的中间摘要，供外部与既有分段摘要合并
+func (c *Client) SummarizeChunksDigests(ctx context.Context, messages []*storage.Message, quoteNotice string) ([]string, error) {
+	chunkSize := c.chunkSize()
+	total := (len(messages) + chunkSize - 1) / chunkSize
+
+	var digests []string
+	for i := 0; i < len(messages); i += chunkSize {
+		end := i + chunkSize
+		if end > len(messages) {
+			end = len(messages)
+		}
+		part := messages[i:end]
+
+		parts := c.BuildChatHistoryParts(part)
+		chunkNotice := fmt.Sprintf("【分段 %d/%d】\n%s", len(digests)+1, total, quoteNotice)
+		raw, err := c.CallChatModelWithReasoningRetry(ctx, c.summaryChunkPrompt(), parts, chunkNotice)
+		if err != nil {
+			return nil, fmt.Errorf("分片 %d/%d 总结失败: %w", len(digests)+1, total, err)
+		}
+		digests = append(digests, raw)
+	}
+	return digests, nil
+}
+
+// SummarizeDigests 将各分段摘要合并为最终日报，走完整的用户排版提示词
+func (c *Client) SummarizeDigests(ctx context.Context, quoteNotice string, digests []string) (string, error) {
+	prompt := c.cfg.SystemPromptSummary
+	if prompt == "" {
+		prompt = DefaultSystemPromptSummary
+	}
+
+	userQ := fmt.Sprintf("%s\n\n以下是一天内各分段的摘要，请合并为一份最终总结，链接沿用摘要中已有的真实链接：\n\n%s",
+		quoteNotice, strings.Join(digests, "\n\n---\n\n"))
+
+	raw, err := c.CallChatModelWithReasoningRetry(ctx, prompt, nil, userQ)
+	if err != nil {
+		return "", fmt.Errorf("分段摘要合并失败: %w", err)
+	}
+	return raw, nil
+}
+
+func (c *Client) chunkSize() int {
+	if c.cfg.SummaryChunkSize > 0 {
+		return c.cfg.SummaryChunkSize
+	}
+	return 400
+}
+
+func (c *Client) summaryChunkPrompt() string {
+	if c.cfg.SystemPromptSummaryChunk != "" {
+		return c.cfg.SystemPromptSummaryChunk
+	}
+	return DefaultSystemPromptSummaryChunk
+}
+
 func (c *Client) AskChat(ctx context.Context, messages []*storage.Message, anchorMsgID int64, question, contextInfo string) (string, error) {
 	prompt := c.cfg.SystemPromptAsk
 	if prompt == "" {

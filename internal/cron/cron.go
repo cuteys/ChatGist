@@ -76,6 +76,8 @@ func (r *Runner) Start(ctx context.Context) {
 			}
 		}
 	}()
+
+	r.startIdlePatrol(ctx)
 }
 
 func (r *Runner) sanitizeSecrets(text string) string {
@@ -193,10 +195,13 @@ func (r *Runner) sendRichMessage(chatID int64, blocks []format.RichBlock, rawMar
 func (r *Runner) executeDailyTasks(ctx context.Context) {
 	log.Println("[Cron] Executing daily scheduled tasks...")
 
+	// 0. 清理两天前的分段摘要，防表膨胀
+	nowMilli := time.Now().UnixMilli()
+	_ = r.storage.PruneSummarySegments(nowMilli - 48*3600*1000)
+
 	// 1. 遍历白名单群组生成昨日总结
 	groups, err := r.whitelist.GetWhitelistedGroups()
 	if err == nil {
-		nowMilli := time.Now().UnixMilli()
 		yesterdayMilli := nowMilli - 24*3600*1000
 
 		for _, g := range groups {
@@ -211,20 +216,13 @@ func (r *Runner) executeDailyTasks(ctx context.Context) {
 				continue
 			}
 
-			messages, err := r.storage.GetMessagesBetween(g.GroupID, yesterdayMilli, nowMilli)
-			if err != nil || len(messages) < 5 {
-				continue // 24小时内发言不足5条的低活跃群组跳过
-			}
-
-			quoteNotice := fmt.Sprintf("⏰ 【每日定时总结】昨日群聊重点精炼（共 %d 条）", len(messages))
-			summaryCtx, cancel := context.WithTimeout(ctx, 300*time.Second)
-
-			raw, err := r.ai.SummarizeChat(summaryCtx, messages, quoteNotice)
-			cancel()
+			raw, quoteNotice, err := r.buildDailySummary(ctx, g.GroupID, g.GroupName, yesterdayMilli, nowMilli)
 			if err != nil {
 				log.Printf("[Cron] Failed to summarize for group %s (%s): %v", g.GroupName, g.GroupID, err)
-				r.notifySuperAdminsError("每日定时总结 (00:00 Cron)", g.GroupID, g.GroupName, ai.CalcDiagnostics(messages).Format(), err)
 				continue
+			}
+			if raw == "" {
+				continue // 无分段且24小时内发言不足5条的低活跃群组跳过
 			}
 
 			blocks := format.ParseRichMessageResponse(raw)
@@ -259,4 +257,105 @@ func (r *Runner) executeDailyTasks(ctx context.Context) {
 	_ = r.quota.CleanOldQuotaRecords()
 
 	log.Println("[Cron] Daily scheduled tasks completed.")
+}
+
+// buildDailySummary 汇总冷场增量分段与断点之后的剩余消息，产出日报
+// 返回空字符串表示该群当日无需总结
+func (r *Runner) buildDailySummary(ctx context.Context, groupID, groupName string, windowStart, windowEnd int64) (string, string, error) {
+	cpMsgID, cpTS, err := r.storage.GetSummaryCheckpoint(groupID)
+	if err != nil {
+		return "", "", err
+	}
+
+	if cpMsgID == 0 {
+		// 无冷场断点：沿用全量 24h 窗口，内部按片自动分片
+		messages, err := r.storage.GetMessagesBetween(groupID, windowStart, windowEnd)
+		if err != nil || len(messages) < 5 {
+			return "", "", nil
+		}
+		quoteNotice := fmt.Sprintf("⏰ 【每日定时总结】昨日群聊重点精炼（共 %d 条）", len(messages))
+		reqCtx, cancel := context.WithTimeout(ctx, 600*time.Second)
+		raw, err := r.ai.SummarizeChatChunked(reqCtx, messages, quoteNotice)
+		cancel()
+		if err != nil {
+			r.notifySuperAdminsError("每日定时总结 (00:00 Cron)", groupID, groupName, ai.CalcDiagnostics(messages).Format(), err)
+			return "", "", err
+		}
+		return raw, quoteNotice, nil
+	}
+
+	segments, err := r.storage.GetSummarySegmentsBetween(groupID, windowStart, windowEnd)
+	if err != nil {
+		return "", "", err
+	}
+
+	remStart := windowStart
+	if cpTS >= windowStart {
+		remStart = cpTS + 1 // 断点消息本身已总结过，从其后一条开始
+	}
+	remainder, err := r.storage.GetMessagesBetween(groupID, remStart, windowEnd)
+	if err != nil {
+		return "", "", err
+	}
+
+	totalCovered := 0
+	for _, seg := range segments {
+		totalCovered += seg.MsgCount
+	}
+
+	if len(segments) == 0 && len(remainder) < 5 {
+		return "", "", nil
+	}
+
+	quoteNotice := fmt.Sprintf("⏰ 【每日定时总结】昨日群聊重点精炼（共 %d 条）", totalCovered+len(remainder))
+
+	if len(segments) == 0 {
+		// 无既有分段：剩余消息直接走分片管线，小群退回单请求完整排版
+		reqCtx, cancel := context.WithTimeout(ctx, 600*time.Second)
+		raw, err := r.ai.SummarizeChatChunked(reqCtx, remainder, quoteNotice)
+		cancel()
+		if err != nil {
+			r.notifySuperAdminsError("每日定时总结 (00:00 Cron)", groupID, groupName, ai.CalcDiagnostics(remainder).Format(), err)
+			return "", "", err
+		}
+		r.advanceCheckpointPast(groupID, remainder)
+		return raw, quoteNotice, nil
+	}
+
+	var digests []string
+	for _, seg := range segments {
+		digests = append(digests, seg.Summary)
+	}
+
+	if len(remainder) > 0 {
+		reqCtx, cancel := context.WithTimeout(ctx, 300*time.Second)
+		remDigests, err := r.ai.SummarizeChunksDigests(reqCtx, remainder, quoteNotice)
+		cancel()
+		if err != nil {
+			r.notifySuperAdminsError("每日定时总结分段 (00:00 Cron)", groupID, groupName, ai.CalcDiagnostics(remainder).Format(), err)
+			return "", "", err
+		}
+		digests = append(digests, remDigests...)
+		// 推进断点，避免冷场巡检重复总结这部分消息
+		r.advanceCheckpointPast(groupID, remainder)
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	raw, err := r.ai.SummarizeDigests(reqCtx, quoteNotice, digests)
+	cancel()
+	if err != nil {
+		r.notifySuperAdminsError("每日定时总结合并 (00:00 Cron)", groupID, groupName, "", err)
+		return "", "", err
+	}
+	return raw, quoteNotice, nil
+}
+
+func (r *Runner) advanceCheckpointPast(groupID string, messages []*storage.Message) {
+	if len(messages) == 0 {
+		return
+	}
+	last := messages[len(messages)-1]
+	if err := r.storage.UpdateSummaryCheckpoint(groupID, last.MessageID, last.TimeStamp); err != nil {
+		log.Printf("[Cron] Failed to advance checkpoint for %s: %v", groupID, err)
+	}
 }

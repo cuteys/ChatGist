@@ -113,7 +113,7 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 
 	// 开启异步后台协程处理大模型耗时请求，Context 严格在协程内部管理生命周期
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
 		b.tg.StartTypingKeeper(ctx, msg.Chat.ID)
@@ -146,7 +146,17 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 		}
 		quoteNotice := fmt.Sprintf("总结群聊%s%s聊天记录%s", groupTitle, countDesc, noticeNote)
 
-		raw, err := b.ai.SummarizeChat(ctx, messages, quoteNotice)
+		// 依据分片数量放宽整体超时：每片约 60-90 秒，另加合并请求与网络余量
+		chunkSize := b.cfg.SummaryChunkSize
+		if chunkSize <= 0 {
+			chunkSize = 400
+		}
+		chunkCount := (len(messages) + chunkSize - 1) / chunkSize
+		totalTimeout := 300*time.Second + time.Duration(chunkCount)*90*time.Second
+		ctx, cancel = context.WithTimeout(ctx, totalTimeout)
+		defer cancel()
+
+		raw, err := b.ai.SummarizeChatChunked(ctx, messages, quoteNotice)
 		if statusMsg != nil {
 			_ = b.tg.DeleteMessage(msg.Chat.ID, statusMsg.MessageID)
 		}
