@@ -16,6 +16,11 @@ const idlePatrolInterval = 10 * time.Minute
 
 // startIdlePatrol 启动冷场巡检循环：群聊静默时把积压消息按片增量总结，摊平零点单次请求负载
 func (r *Runner) startIdlePatrol(ctx context.Context) {
+	if !r.cfg.IdlePatrolEnabled {
+		log.Println("[IdlePatrol] Idle patrol is disabled by config.")
+		return
+	}
+
 	go func() {
 		ticker := time.NewTicker(idlePatrolInterval)
 		defer ticker.Stop()

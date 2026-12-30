@@ -344,6 +344,16 @@ func (r *Runner) buildDailySummary(ctx context.Context, groupID, groupName strin
 			}
 			part := remainder[i:end]
 
+			// 片间留出间隔，避免连续请求压垮上游网关
+			if i > 0 && r.cfg.SummaryChunkInterval > 0 {
+				select {
+				case <-ctx.Done():
+					cancel()
+					return "", "", ctx.Err()
+				case <-time.After(time.Duration(r.cfg.SummaryChunkInterval) * time.Second):
+				}
+			}
+
 			remDigests, err = r.ai.SummarizeChunksDigests(reqCtx, part, quoteNotice)
 			if err != nil {
 				cancel()

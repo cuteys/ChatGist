@@ -466,6 +466,15 @@ func (c *Client) SummarizeChunksDigests(ctx context.Context, messages []*storage
 		}
 		part := messages[i:end]
 
+		// 片间留出间隔，避免连续请求压垮上游网关
+		if len(digests) > 0 && c.cfg.SummaryChunkInterval > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(c.cfg.SummaryChunkInterval) * time.Second):
+			}
+		}
+
 		parts := c.BuildChatHistoryParts(part)
 		chunkNotice := fmt.Sprintf("【分段 %d/%d】\n%s", len(digests)+1, total, quoteNotice)
 		raw, err := c.callWithRetry(ctx, 3, func() (string, error) {

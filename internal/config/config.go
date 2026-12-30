@@ -25,8 +25,10 @@ type Config struct {
 	ReasoningFallback      bool
 	LimitRequestImages     int
 	SummaryChunkSize       int
+	SummaryChunkInterval   int
 	SummaryIdleMinutes     int
 	SummaryIdleMinMessages int
+	IdlePatrolEnabled      bool
 	SystemPromptSummaryChunk string
 	DBPath                 string
 	Mode                   string // 运行模式：polling 或 webhook
@@ -96,8 +98,10 @@ func Load() *Config {
 		ReasoningFallback:      getEnvBool("REASONING_FALLBACK", true),
 		LimitRequestImages:     getEnvInt("LIMIT_REQUEST_IMAGES", 10),
 		SummaryChunkSize:       getEnvInt("SUMMARY_CHUNK_SIZE", 300),
+		SummaryChunkInterval:   getEnvInt("SUMMARY_CHUNK_INTERVAL", 5),
 		SummaryIdleMinutes:     getEnvInt("SUMMARY_IDLE_MINUTES", 30),
 		SummaryIdleMinMessages: getEnvInt("SUMMARY_IDLE_MIN_MESSAGES", 200),
+		IdlePatrolEnabled:      getEnvBool("SUMMARY_IDLE_PATROL", true),
 		SystemPromptSummaryChunk: getEnv("SYSTEM_PROMPT_SUMMARY_CHUNK", ""),
 		DBPath:                 getEnv("DB_PATH", "/app/data/sqlite.db"),
 		Mode:                   strings.ToLower(getEnv("MODE", "polling")),
