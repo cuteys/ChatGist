@@ -109,7 +109,9 @@ func (b *Bot) handleIngest(msg *telegram.Message) {
 		MessageTime: timeStr,
 	}
 
-	_ = b.storage.SaveMessage(dbMsg)
+	if err := b.storage.SaveMessage(dbMsg); err != nil {
+		log.Printf("[Bot] Failed to save message %d in group %d: %v", msg.MessageID, msg.Chat.ID, err)
+	}
 
 	// 抽样触发过期消息与旧图片清理
 	if msg.MessageID%100 == 0 {

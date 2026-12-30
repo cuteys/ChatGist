@@ -65,3 +65,14 @@ func TestAdminBypassesQuota(t *testing.T) {
 		t.Fatalf("admin should bypass quota: allowed=%v privileged=%v", allowed, privileged)
 	}
 }
+
+func TestGetUserQuotaStatusReturnsErrorWhenQueryFails(t *testing.T) {
+	m := newTestManager(t, 5)
+	if err := m.storage.Close(); err != nil {
+		t.Fatalf("close storage: %v", err)
+	}
+	status, err := m.GetUserQuotaStatus("40002")
+	if err == nil {
+		t.Fatalf("expected error after storage closed, got status %+v", status)
+	}
+}

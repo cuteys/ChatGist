@@ -178,19 +178,17 @@ func (c *Client) GetFile(fileID string) (*FileResponse, error) {
 	req := map[string]interface{}{
 		"file_id": fileID,
 	}
-	var res FileResponse
-	url := fmt.Sprintf("%s/getFile", c.apiBase)
-	data, _ := json.Marshal(req)
-	resp, err := c.httpClient.Post(url, "application/json", bytes.NewReader(data))
-	if err != nil {
+	var result struct {
+		FileID   string `json:"file_id"`
+		FilePath string `json:"file_path"`
+	}
+	if err := c.post("getFile", req, &result); err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
-	return &res, nil
+	res := &FileResponse{Ok: true}
+	res.Result.FileID = result.FileID
+	res.Result.FilePath = result.FilePath
+	return res, nil
 }
 
 func (c *Client) DownloadFile(filePath string) ([]byte, error) {

@@ -456,20 +456,24 @@ func (b *Bot) handleStatus(msg *telegram.Message) {
 		aiLatencyText := "未配置"
 		if b.cfg.AIAPIKey != "" {
 			aiStart := time.Now()
-			req, _ := http.NewRequestWithContext(context.Background(), "GET", strings.TrimRight(b.cfg.AIBaseURL, "/")+"/models", nil)
-			req.Header.Set("Authorization", "Bearer "+b.cfg.AIAPIKey)
-			client := &http.Client{Timeout: 5 * time.Second}
-			res, err := client.Do(req)
-			aiLatency := time.Since(aiStart).Milliseconds()
-			if err == nil {
-				_ = res.Body.Close()
-				if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusUnauthorized {
-					aiLatencyText = fmt.Sprintf("正常 (%dms)", aiLatency)
-				} else {
-					aiLatencyText = fmt.Sprintf("异常 (%d, %dms)", res.StatusCode, aiLatency)
-				}
+			req, reqErr := http.NewRequestWithContext(context.Background(), "GET", strings.TrimRight(b.cfg.AIBaseURL, "/")+"/models", nil)
+			if reqErr != nil {
+				aiLatencyText = "配置地址无效"
 			} else {
-				aiLatencyText = "连接超时/异常"
+				req.Header.Set("Authorization", "Bearer "+b.cfg.AIAPIKey)
+				client := &http.Client{Timeout: 5 * time.Second}
+				res, err := client.Do(req)
+				aiLatency := time.Since(aiStart).Milliseconds()
+				if err == nil {
+					_ = res.Body.Close()
+					if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusUnauthorized {
+						aiLatencyText = fmt.Sprintf("正常 (%dms)", aiLatency)
+					} else {
+						aiLatencyText = fmt.Sprintf("异常 (%d, %dms)", res.StatusCode, aiLatency)
+					}
+				} else {
+					aiLatencyText = "连接超时/异常"
+				}
 			}
 		}
 
@@ -482,8 +486,10 @@ func (b *Bot) handleStatus(msg *telegram.Message) {
 
 	} else {
 		sb.WriteString("👤 身份：普通用户\n\n")
-		quotaStatus, _ := b.quota.GetUserQuotaStatus(userID)
-		if quotaStatus != nil {
+		quotaStatus, quotaErr := b.quota.GetUserQuotaStatus(userID)
+		if quotaErr != nil {
+			sb.WriteString("📊 今日使用配额：查询失败\n")
+		} else if quotaStatus != nil {
 			sb.WriteString(fmt.Sprintf("📊 今日使用配额（次日 00:00 自动刷新）：\n• 总结 (/summary): %d/%d 次\n• 问答 (/ask): %d/%d 次\n• 检索 (/query): %d/%d 次\n",
 				quotaStatus.Summary.Current, quotaStatus.Summary.Limit,
 				quotaStatus.Ask.Current, quotaStatus.Ask.Limit,

@@ -43,3 +43,16 @@ func TestCleanupOldMessagesAndImagesReturnsCountsAndErrors(t *testing.T) {
 		t.Fatal("expected error after storage closed")
 	}
 }
+
+func TestGetMessagesAroundReturnsErrorAfterClose(t *testing.T) {
+	store, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := store.GetMessagesAround("g1", 1, 0, 3, 3); err == nil {
+		t.Fatal("expected error after storage closed")
+	}
+}

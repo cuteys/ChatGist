@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -44,19 +45,30 @@ func getEnv(key, defaultVal string) string {
 }
 
 func getEnvInt(key string, defaultVal int) int {
-	if val := os.Getenv(key); val != "" {
-		if i, err := strconv.Atoi(strings.TrimSpace(val)); err == nil {
-			return i
-		}
+	val := os.Getenv(key)
+	if val == "" {
+		return defaultVal
 	}
-	return defaultVal
+	i, err := strconv.Atoi(strings.TrimSpace(val))
+	if err != nil {
+		log.Printf("[Config] invalid int for %s: %q, using default %d", key, val, defaultVal)
+		return defaultVal
+	}
+	return i
 }
 
 func getEnvBool(key string, defaultVal bool) bool {
-	if val := os.Getenv(key); val != "" {
-		lower := strings.ToLower(strings.TrimSpace(val))
-		return lower == "true" || lower == "1" || lower == "yes"
+	val := os.Getenv(key)
+	if val == "" {
+		return defaultVal
 	}
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "true", "1", "yes":
+		return true
+	case "false", "0", "no":
+		return false
+	}
+	log.Printf("[Config] invalid bool for %s: %q, using default %v", key, val, defaultVal)
 	return defaultVal
 }
 

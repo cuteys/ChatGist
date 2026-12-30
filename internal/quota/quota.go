@@ -137,15 +137,20 @@ func (m *Manager) GetUserQuotaStatus(userID string) (*UserQuotaStatus, error) {
 		"SELECT command, count FROM UserUsage WHERE userId = ? AND date = ?",
 		uid, today,
 	)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var cmd string
-			var count int
-			if err := rows.Scan(&cmd, &count); err == nil {
-				usage[cmd] = count
-			}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cmd string
+		var count int
+		if err := rows.Scan(&cmd, &count); err != nil {
+			return nil, err
 		}
+		usage[cmd] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	return &UserQuotaStatus{

@@ -3,6 +3,8 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -68,10 +70,15 @@ func (b *Bot) RegisterBotCommands() error {
 	}
 
 	// 1. 群聊指令菜单
-	_ = b.tg.SetMyCommands(groupCommands, &telegram.BotCommandScope{Type: "all_group_chats"})
+	var errs []error
+	if err := b.tg.SetMyCommands(groupCommands, &telegram.BotCommandScope{Type: "all_group_chats"}); err != nil {
+		errs = append(errs, fmt.Errorf("group commands: %w", err))
+	}
 
 	// 2. 私聊常规指令菜单
-	_ = b.tg.SetMyCommands(privateCommands, &telegram.BotCommandScope{Type: "all_private_chats"})
+	if err := b.tg.SetMyCommands(privateCommands, &telegram.BotCommandScope{Type: "all_private_chats"}); err != nil {
+		errs = append(errs, fmt.Errorf("private commands: %w", err))
+	}
 
 	// 3. 超级管理员专属私聊指令菜单
 	for _, adminID := range b.cfg.AdminUserIDs {
@@ -79,17 +86,21 @@ func (b *Bot) RegisterBotCommands() error {
 		if trimmed == "" {
 			continue
 		}
-		_ = b.tg.SetMyCommands(superAdminCommands, &telegram.BotCommandScope{
+		if err := b.tg.SetMyCommands(superAdminCommands, &telegram.BotCommandScope{
 			Type:   "chat",
 			ChatID: trimmed,
-		})
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("admin %s commands: %w", trimmed, err))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (b *Bot) Start(ctx context.Context) error {
 	log.Printf("[Bot] Starting ChatGist Bot in %s mode...", b.cfg.Mode)
-	_ = b.RegisterBotCommands()
+	if err := b.RegisterBotCommands(); err != nil {
+		log.Printf("[Bot] Failed to register bot commands: %v", err)
+	}
 
 	if b.cfg.Mode == "webhook" {
 		return b.startWebhook(ctx)

@@ -64,7 +64,11 @@ func (b *Bot) handleAdminCommands(msg *telegram.Message, cmd string) {
 
 	case "whitelist", "groups":
 		groups, err := b.whitelist.GetWhitelistedGroups()
-		if err != nil || len(groups) == 0 {
+		if err != nil {
+			_, _ = b.tg.SendMessage(targetChatID, fmt.Sprintf("❌ 查询白名单失败: %v", err), "", msg.MessageID, nil)
+			return
+		}
+		if len(groups) == 0 {
 			_, _ = b.tg.SendMessage(targetChatID, "📋 当前暂无已授权的白名单群组。", "", msg.MessageID, nil)
 			return
 		}
@@ -103,7 +107,11 @@ func (b *Bot) handleAdminCommands(msg *telegram.Message, cmd string) {
 
 	case "admins":
 		superAdmins := b.whitelist.GetSuperAdminIDs()
-		dbAdmins, _ := b.whitelist.GetAdmins()
+		dbAdmins, err := b.whitelist.GetAdmins()
+		if err != nil {
+			_, _ = b.tg.SendMessage(targetChatID, fmt.Sprintf("❌ 查询管理员列表失败: %v", err), "", msg.MessageID, nil)
+			return
+		}
 		blocks := format.BuildAdminsRichBlocks(superAdmins, dbAdmins)
 		_ = b.sendRichMessage(targetChatID, blocks, "", msg.MessageID, nil)
 

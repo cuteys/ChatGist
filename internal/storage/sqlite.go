@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -239,7 +240,10 @@ func (s *Storage) GetMessagesAround(groupID string, targetMsgID int64, fallbackT
 	defer s.mux.RUnlock()
 
 	var targetTime int64
-	_ = s.db.QueryRow("SELECT timeStamp FROM Messages WHERE groupId = ? AND messageId = ?", groupID, targetMsgID).Scan(&targetTime)
+	err := s.db.QueryRow("SELECT timeStamp FROM Messages WHERE groupId = ? AND messageId = ?", groupID, targetMsgID).Scan(&targetTime)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	if targetTime <= 0 {
 		targetTime = fallbackTime
 	}
