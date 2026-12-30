@@ -325,7 +325,7 @@ func (s *Storage) GetMessagesBetween(groupID string, startTime, endTime int64) (
 		SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
 		FROM Messages
 		WHERE groupId = ? AND timeStamp >= ? AND timeStamp <= ?
-		ORDER BY timeStamp ASC
+		ORDER BY timeStamp ASC, messageId ASC
 	`
 	rows, err := s.db.Query(query, groupID, startTime, endTime)
 	if err != nil {
@@ -446,7 +446,8 @@ func (s *Storage) SaveSummarySegmentWithCheckpoint(seg *SummarySegment, lastMsgI
 		`INSERT INTO SummaryCheckpoints (groupId, lastMsgId, lastTimeStamp)
 		 VALUES (?, ?, ?)
 		 ON CONFLICT(groupId) DO UPDATE SET lastMsgId = excluded.lastMsgId, lastTimeStamp = excluded.lastTimeStamp
-		 WHERE excluded.lastTimeStamp > lastTimeStamp`,
+		 WHERE excluded.lastTimeStamp > lastTimeStamp
+			OR (excluded.lastTimeStamp = lastTimeStamp AND excluded.lastMsgId > lastMsgId)`,
 		seg.GroupID, lastMsgID, lastTS,
 	); err != nil {
 		return err

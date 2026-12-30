@@ -289,11 +289,13 @@ func (r *Runner) buildDailySummary(ctx context.Context, groupID, groupName strin
 		return "", "", err
 	}
 
-	remStart := windowStart
+	var remainder []*storage.Message
 	if cpTS >= windowStart {
-		remStart = cpTS + 1 // 断点消息本身已总结过，从其后一条开始
+		// 断点在窗口内：用（时间戳, 消息ID）元组边界取余量，避免同毫秒消息遗漏
+		remainder, err = r.storage.GetMessagesSince(groupID, cpTS, cpMsgID, 1000000)
+	} else {
+		remainder, err = r.storage.GetMessagesBetween(groupID, windowStart, windowEnd)
 	}
-	remainder, err := r.storage.GetMessagesBetween(groupID, remStart, windowEnd)
 	if err != nil {
 		return "", "", err
 	}
