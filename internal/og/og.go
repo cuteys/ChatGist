@@ -20,19 +20,75 @@ func FindURLs(text string) []string {
 	return urlRegex.FindAllString(text, -1)
 }
 
-func isPrivateHost(hostname string) bool {
-	h := strings.ToLower(strings.TrimSpace(hostname))
-	if h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0" {
+func isPrivateIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() ||
+		ip.Equal(net.IPv4bcast) {
 		return true
 	}
-
-	ip := net.ParseIP(h)
-	if ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-			return true
-		}
+	// 100.64.0.0/10 运营商级 NAT 段，IsPrivate 不含它
+	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+		return true
 	}
 	return false
+}
+
+var lookupIPAddr = net.DefaultResolver.LookupIPAddr
+
+func isPrivateHost(hostname string) bool {
+	h := strings.ToLower(strings.TrimSpace(hostname))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && isPrivateIP(ip)
+}
+
+// resolvePublicIPs 解析主机的全部地址，任一落在内网即拒绝，防域名指向内网绕过字面校验
+func resolvePublicIPs(ctx context.Context, host string) ([]net.IP, error) {
+	addrs, err := lookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	ips := make([]net.IP, 0, len(addrs))
+	for _, addr := range addrs {
+		if isPrivateIP(addr.IP) {
+			return nil, fmt.Errorf("private address blocked: %s", host)
+		}
+		ips = append(ips, addr.IP)
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no address: %s", host)
+	}
+	return ips, nil
+}
+
+// newHTTPClient 在拨号时校验实际目标地址，覆盖重定向与 DNS 重绑定
+func newHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := resolvePublicIPs(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			var lastErr error
+			for _, ip := range ips {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		},
+	}
+	return &http.Client{Timeout: 3 * time.Second, Transport: transport}
 }
 
 func ExtractOGInfo(targetURL string) string {
@@ -47,13 +103,17 @@ func ExtractOGInfo(targetURL string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
+	if _, err := resolvePublicIPs(ctx, parsed.Hostname()); err != nil {
+		return targetURL
+	}
+
 	req, err := http.NewRequestWithContext(ctx, "GET", targetURL, nil)
 	if err != nil {
 		return targetURL
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; ChatGistBot/1.0; +https://github.com/cuteys/ChatGist)")
 
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := newHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return targetURL

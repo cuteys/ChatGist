@@ -38,6 +38,32 @@ func isTimeoutError(err error) bool {
 		strings.Contains(msg, "context deadline exceeded") || strings.Contains(msg, "context canceled")
 }
 
+// parseSummaryArg 解析 /summary 的条数或时间窗口，错误文案由调用方直接回给群
+func parseSummaryArg(arg string) (limitCount int, hours float64, hasHours bool, errText string) {
+	limitCount = 50
+	if arg == "" {
+		return limitCount, 0, false, ""
+	}
+	match := summaryArgRegex.FindStringSubmatch(arg)
+	if len(match) == 0 {
+		return 0, 0, false, "⚠️ 请输入有效的时间范围或消息数量，例如：/summary 20 或 /summary 12h"
+	}
+	num, _ := strconv.Atoi(match[1])
+	if num <= 0 {
+		return 0, 0, false, "⚠️ 请输入大于 0 的有效数值。"
+	}
+	switch strings.ToLower(match[2]) {
+	case "h", "小时":
+		return limitCount, float64(num), true, ""
+	case "d", "天":
+		return limitCount, float64(num * 24), true, ""
+	case "m", "分", "分钟":
+		return limitCount, math.Max(0.01, float64(num)/60.0), true, ""
+	default:
+		return num, 0, false, ""
+	}
+}
+
 func (b *Bot) handleSummary(msg *telegram.Message) {
 	if !isGroupChat(msg.Chat) {
 		_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 该指令仅限在已授权的白名单群组中使用。", "", msg.MessageID, nil)
@@ -50,48 +76,23 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 		userID = strconv.FormatInt(msg.From.ID, 10)
 	}
 
-	allowed, current, limit, isPrivileged := b.quota.CheckAndIncrementQuota(userID, "summary")
-	if !allowed {
-		text := fmt.Sprintf("⚠️ 您今日的 /summary 总结次数已达上限（%d/%d 次）。配额将在次日 00:00 自动刷新。", current, limit)
-		_, _ = b.tg.SendMessage(msg.Chat.ID, text, "", msg.MessageID, nil)
-		return
-	}
-
 	parts := strings.Fields(msg.Text)
 	var summaryArg string
 	if len(parts) > 1 {
 		summaryArg = parts[1]
 	}
 
-	limitCount := 50
-	var hours float64
-	hasHours := false
+	limitCount, hours, hasHours, argErr := parseSummaryArg(summaryArg)
+	if argErr != "" {
+		_, _ = b.tg.SendMessage(msg.Chat.ID, argErr, "", msg.MessageID, nil)
+		return
+	}
 
-	if summaryArg != "" {
-		match := summaryArgRegex.FindStringSubmatch(summaryArg)
-		if len(match) == 0 {
-			_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 请输入有效的时间范围或消息数量，例如：/summary 20 或 /summary 12h", "", msg.MessageID, nil)
-			return
-		}
-		num, _ := strconv.Atoi(match[1])
-		if num <= 0 {
-			_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 请输入大于 0 的有效数值。", "", msg.MessageID, nil)
-			return
-		}
-		unit := strings.ToLower(match[2])
-		switch unit {
-		case "h", "小时":
-			hours = float64(num)
-			hasHours = true
-		case "d", "天":
-			hours = float64(num * 24)
-			hasHours = true
-		case "m", "分", "分钟":
-			hours = math.Max(0.01, float64(num)/60.0)
-			hasHours = true
-		default:
-			limitCount = num
-		}
+	allowed, current, limit, isPrivileged := b.quota.CheckAndIncrementQuota(userID, "summary")
+	if !allowed {
+		text := fmt.Sprintf("⚠️ 您今日的 /summary 总结次数已达上限（%d/%d 次）。配额将在次日 00:00 自动刷新。", current, limit)
+		_, _ = b.tg.SendMessage(msg.Chat.ID, text, "", msg.MessageID, nil)
+		return
 	}
 
 	noticeNote := ""
@@ -232,13 +233,6 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 		userID = strconv.FormatInt(msg.From.ID, 10)
 	}
 
-	allowed, current, limit, _ := b.quota.CheckAndIncrementQuota(userID, "ask")
-	if !allowed {
-		text := fmt.Sprintf("⚠️ 您今日的 /ask 提问次数已达上限（%d/%d 次）。配额将在次日 00:00 自动刷新。", current, limit)
-		_, _ = b.tg.SendMessage(msg.Chat.ID, text, "", msg.MessageID, nil)
-		return
-	}
-
 	parts := strings.SplitN(msg.Text, " ", 2)
 	question := ""
 	if len(parts) > 1 {
@@ -249,6 +243,13 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 	}
 	if question == "" {
 		_, _ = b.tg.SendMessage(msg.Chat.ID, "💡 请提供你的问题，例如：/ask 今天大家主要讨论了什么？", "", msg.MessageID, nil)
+		return
+	}
+
+	allowed, current, limit, _ := b.quota.CheckAndIncrementQuota(userID, "ask")
+	if !allowed {
+		text := fmt.Sprintf("⚠️ 您今日的 /ask 提问次数已达上限（%d/%d 次）。配额将在次日 00:00 自动刷新。", current, limit)
+		_, _ = b.tg.SendMessage(msg.Chat.ID, text, "", msg.MessageID, nil)
 		return
 	}
 
@@ -355,13 +356,6 @@ func (b *Bot) handleQuery(msg *telegram.Message) {
 		userID = strconv.FormatInt(msg.From.ID, 10)
 	}
 
-	allowed, current, limit, _ := b.quota.CheckAndIncrementQuota(userID, "query")
-	if !allowed {
-		text := fmt.Sprintf("⚠️ 您今日的 /query 检索次数已达上限（%d/%d 次）。配额将在次日 00:00 自动刷新。", current, limit)
-		_, _ = b.tg.SendMessage(msg.Chat.ID, text, "", msg.MessageID, nil)
-		return
-	}
-
 	parts := strings.SplitN(msg.Text, " ", 2)
 	keyword := ""
 	if len(parts) > 1 {
@@ -369,6 +363,13 @@ func (b *Bot) handleQuery(msg *telegram.Message) {
 	}
 	if keyword == "" {
 		_, _ = b.tg.SendMessage(msg.Chat.ID, "🔍 请输入要检索的关键词，例如：/query 教程", "", msg.MessageID, nil)
+		return
+	}
+
+	allowed, current, limit, _ := b.quota.CheckAndIncrementQuota(userID, "query")
+	if !allowed {
+		text := fmt.Sprintf("⚠️ 您今日的 /query 检索次数已达上限（%d/%d 次）。配额将在次日 00:00 自动刷新。", current, limit)
+		_, _ = b.tg.SendMessage(msg.Chat.ID, text, "", msg.MessageID, nil)
 		return
 	}
 
