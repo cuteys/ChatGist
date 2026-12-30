@@ -1,6 +1,7 @@
 package whitelist
 
 import (
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,8 @@ type Manager struct {
 	cacheMux     sync.RWMutex
 	cacheSet     map[string]struct{}
 	cacheExpires time.Time
+	adminSet     map[string]struct{}
+	adminExpires time.Time
 }
 
 func New(cfg *config.Config, store *storage.Storage) *Manager {
@@ -46,15 +49,40 @@ func (m *Manager) IsAdmin(userID string) bool {
 		return true
 	}
 
-	var found string
-	err := m.storage.DB().QueryRow("SELECT userId FROM Admins WHERE userId = ?", uid).Scan(&found)
-	return err == nil && found != ""
+	m.cacheMux.RLock()
+	admins := m.adminSet
+	expired := !time.Now().Before(m.adminExpires)
+	m.cacheMux.RUnlock()
+	if admins == nil || expired {
+		list, err := m.GetAdmins()
+		if err != nil {
+			log.Printf("[Whitelist] Failed to load admins: %v", err)
+			return false
+		}
+		set := make(map[string]struct{}, len(list))
+		for _, a := range list {
+			set[a.UserID] = struct{}{}
+		}
+		m.cacheMux.Lock()
+		m.adminSet = set
+		m.adminExpires = time.Now().Add(60 * time.Second)
+		m.cacheMux.Unlock()
+		admins = set
+	}
+	_, ok := admins[uid]
+	return ok
 }
 
 func (m *Manager) InvalidateCache() {
 	m.cacheMux.Lock()
 	defer m.cacheMux.Unlock()
 	m.cacheSet = nil
+}
+
+func (m *Manager) InvalidateAdminCache() {
+	m.cacheMux.Lock()
+	defer m.cacheMux.Unlock()
+	m.adminSet = nil
 }
 
 func (m *Manager) IsGroupWhitelisted(groupID string) bool {
@@ -142,11 +170,17 @@ func (m *Manager) AddAdmin(userID, userName, addedBy string) error {
 		VALUES (?, ?, ?, ?)
 	`
 	_, err := m.storage.DB().Exec(query, userID, name, addedBy, time.Now().UnixMilli())
+	if err == nil {
+		m.InvalidateAdminCache()
+	}
 	return err
 }
 
 func (m *Manager) RemoveAdmin(userID string) error {
 	_, err := m.storage.DB().Exec("DELETE FROM Admins WHERE userId = ?", userID)
+	if err == nil {
+		m.InvalidateAdminCache()
+	}
 	return err
 }
 

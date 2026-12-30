@@ -54,7 +54,6 @@ type Admin struct {
 type StorageStats struct {
 	TotalBytes      int64              `json:"totalBytes"`
 	PayloadBytes    int64              `json:"payloadBytes"`
-	LimitBytes      int64              `json:"limitBytes"`
 	TotalTextCount  int64              `json:"totalTextCount"`
 	TotalImageCount int64              `json:"totalImageCount"`
 	GroupStats      []GroupStorageStat `json:"groupStats"`
@@ -402,6 +401,36 @@ func (s *Storage) GetDatabaseStorageStats() (*StorageStats, error) {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
 
+	groupStats, err := s.queryGroupStorageStats()
+	if err != nil {
+		return nil, err
+	}
+
+	var totalPayload, totalImages, totalTexts int64
+	for _, g := range groupStats {
+		totalPayload += g.EstimatedBytes
+		totalImages += g.ImageCount
+		if textCount := g.TotalCount - g.ImageCount; textCount > 0 {
+			totalTexts += textCount
+		}
+	}
+
+	totalBytes := s.databaseFileBytes()
+	if totalBytes == 0 {
+		totalBytes = totalPayload
+	}
+
+	return &StorageStats{
+		TotalBytes:      totalBytes,
+		PayloadBytes:    totalPayload,
+		TotalTextCount:  totalTexts,
+		TotalImageCount: totalImages,
+		GroupStats:      groupStats,
+	}, nil
+}
+
+// queryGroupStorageStats 按群汇总消息数、图片数与估算占用
+func (s *Storage) queryGroupStorageStats() ([]GroupStorageStat, error) {
 	query := `
 		SELECT
 			COALESCE(groupId, '') as gid,
@@ -420,41 +449,22 @@ func (s *Storage) GetDatabaseStorageStats() (*StorageStats, error) {
 	defer rows.Close()
 
 	var groupStats []GroupStorageStat
-	var totalPayload int64
-	var totalImages int64
-	var totalTexts int64
-
 	for rows.Next() {
 		var g GroupStorageStat
 		if err := rows.Scan(&g.GroupID, &g.GroupName, &g.TotalCount, &g.ImageCount, &g.EstimatedBytes); err != nil {
-			continue
-		}
-		totalPayload += g.EstimatedBytes
-		totalImages += g.ImageCount
-		textCount := g.TotalCount - g.ImageCount
-		if textCount > 0 {
-			totalTexts += textCount
+			return nil, err
 		}
 		groupStats = append(groupStats, g)
 	}
+	return groupStats, rows.Err()
+}
 
-	// 读取数据库页大小与页数计算实际文件占用
+// databaseFileBytes 用页数与页大小估算数据库文件占用，读不到时返回 0
+func (s *Storage) databaseFileBytes() int64 {
 	var pageCount, pageSize int64
 	_ = s.db.QueryRow("PRAGMA page_count").Scan(&pageCount)
 	_ = s.db.QueryRow("PRAGMA page_size").Scan(&pageSize)
-	totalBytes := pageCount * pageSize
-	if totalBytes == 0 {
-		totalBytes = totalPayload
-	}
-
-	return &StorageStats{
-		TotalBytes:      totalBytes,
-		PayloadBytes:    totalPayload,
-		LimitBytes:      500 * 1024 * 1024,
-		TotalTextCount:  totalTexts,
-		TotalImageCount: totalImages,
-		GroupStats:      groupStats,
-	}, nil
+	return pageCount * pageSize
 }
 
 func (s *Storage) Ping() (time.Duration, error) {

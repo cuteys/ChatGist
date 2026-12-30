@@ -179,8 +179,25 @@ func CompactChatMessageParts(parts []openai.ChatMessagePart) []openai.ChatMessag
 	return compacted
 }
 
+// embeddedImage 预先拆好的消息图文片段，避免同一消息在多处重复扫描
+type embeddedImage struct {
+	before string
+	url    string
+	after  string
+	ok     bool
+}
+
+func extractEmbeddedImages(messages []*storage.Message) []embeddedImage {
+	out := make([]embeddedImage, len(messages))
+	for i, m := range messages {
+		before, url, after, ok := extractEmbeddedImage(m.Content)
+		out[i] = embeddedImage{before: before, url: url, after: after, ok: ok}
+	}
+	return out
+}
+
 // selectRecentImages 标记本次请求允许携带图片的消息下标，仅保留最近 N 张，引用锚点的图片无条件保留
-func (c *Client) selectRecentImages(messages []*storage.Message, anchorMsgID int64) map[int]bool {
+func (c *Client) selectRecentImages(messages []*storage.Message, extracted []embeddedImage, anchorMsgID int64) map[int]bool {
 	keep := make(map[int]bool)
 	limit := c.cfg.LimitRequestImages
 	if limit <= 0 {
@@ -193,7 +210,7 @@ func (c *Client) selectRecentImages(messages []*storage.Message, anchorMsgID int
 	}
 	var imgs []imgCand
 	for i, m := range messages {
-		if _, _, _, ok := extractEmbeddedImage(m.Content); ok {
+		if extracted[i].ok {
 			imgs = append(imgs, imgCand{idx: i, ts: m.TimeStamp})
 		}
 	}
@@ -226,7 +243,8 @@ func (c *Client) BuildChatHistoryParts(messages []*storage.Message) []openai.Cha
 func (c *Client) buildParts(messages []*storage.Message, anchorMsgID int64) []openai.ChatMessagePart {
 	var parts []openai.ChatMessagePart
 
-	keepImg := c.selectRecentImages(messages, anchorMsgID)
+	extracted := extractEmbeddedImages(messages)
+	keepImg := c.selectRecentImages(messages, extracted, anchorMsgID)
 
 	for i, m := range messages {
 		tStr := formatMessageTime(m.TimeStamp, m.MessageTime)
@@ -238,7 +256,7 @@ func (c *Client) buildParts(messages []*storage.Message, anchorMsgID int64) []op
 			Text: "====================\n" + sender,
 		})
 
-		textBefore, imgPart, textAfter, hasImg := extractEmbeddedImage(m.Content)
+		textBefore, imgPart, textAfter, hasImg := extracted[i].before, extracted[i].url, extracted[i].after, extracted[i].ok
 		if hasImg && keepImg[i] {
 			// 分离文字说明与 Base64 图片，防止带配文或回复的消息将 Base64 作为纯文本泄露至上下文
 			if textBefore != "" {

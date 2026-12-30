@@ -282,6 +282,17 @@ func ToSuperscript(num int) string {
 }
 
 // GenerateQueryPaginationKeyboard 构造关键词检索的分页内联键盘
+// pageButton 生成单个页码按钮，当前页高亮且不可点击
+func pageButton(page int, safeKeyword string, currentPage int) InlineKeyboardButton {
+	text := fmt.Sprintf("%d", page)
+	cb := fmt.Sprintf("qp:%d:%s", page, safeKeyword)
+	if page == currentPage {
+		text = fmt.Sprintf("【%d】", page)
+		cb = "noop"
+	}
+	return InlineKeyboardButton{Text: text, CallbackData: cb}
+}
+
 func GenerateQueryPaginationKeyboard(keyword string, currentPage int, totalPages int) *InlineKeyboardMarkup {
 	if totalPages <= 1 {
 		return nil
@@ -296,23 +307,11 @@ func GenerateQueryPaginationKeyboard(keyword string, currentPage int, totalPages
 	var row1 []InlineKeyboardButton
 	if totalPages <= 5 {
 		for i := 1; i <= totalPages; i++ {
-			text := fmt.Sprintf("%d", i)
-			cb := fmt.Sprintf("qp:%d:%s", i, safeKeyword)
-			if i == currentPage {
-				text = fmt.Sprintf("【%d】", i)
-				cb = "noop"
-			}
-			row1 = append(row1, InlineKeyboardButton{Text: text, CallbackData: cb})
+			row1 = append(row1, pageButton(i, safeKeyword, currentPage))
 		}
 	} else {
 		// 首页
-		p1Text := "1"
-		p1Cb := fmt.Sprintf("qp:1:%s", safeKeyword)
-		if currentPage == 1 {
-			p1Text = "【1】"
-			p1Cb = "noop"
-		}
-		row1 = append(row1, InlineKeyboardButton{Text: p1Text, CallbackData: p1Cb})
+		row1 = append(row1, pageButton(1, safeKeyword, currentPage))
 
 		start := currentPage - 1
 		if start < 2 {
@@ -336,13 +335,7 @@ func GenerateQueryPaginationKeyboard(keyword string, currentPage int, totalPages
 		}
 
 		for i := start; i <= end; i++ {
-			text := fmt.Sprintf("%d", i)
-			cb := fmt.Sprintf("qp:%d:%s", i, safeKeyword)
-			if i == currentPage {
-				text = fmt.Sprintf("【%d】", i)
-				cb = "noop"
-			}
-			row1 = append(row1, InlineKeyboardButton{Text: text, CallbackData: cb})
+			row1 = append(row1, pageButton(i, safeKeyword, currentPage))
 		}
 
 		if end < totalPages-1 {
@@ -350,13 +343,7 @@ func GenerateQueryPaginationKeyboard(keyword string, currentPage int, totalPages
 		}
 
 		// 末页
-		lastText := fmt.Sprintf("%d", totalPages)
-		lastCb := fmt.Sprintf("qp:%d:%s", totalPages, safeKeyword)
-		if currentPage == totalPages {
-			lastText = fmt.Sprintf("【%d】", totalPages)
-			lastCb = "noop"
-		}
-		row1 = append(row1, InlineKeyboardButton{Text: lastText, CallbackData: lastCb})
+		row1 = append(row1, pageButton(totalPages, safeKeyword, currentPage))
 	}
 
 	prevCb := fmt.Sprintf("qp:%d:%s", currentPage-1, safeKeyword)
