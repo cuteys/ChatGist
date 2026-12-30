@@ -294,21 +294,23 @@ func (c *Client) buildParts(messages []*storage.Message, anchorMsgID int64) []op
 	return CompactChatMessageParts(parts)
 }
 
-func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemPrompt string, historyParts []openai.ChatMessagePart, userQuestion string) (string, error) {
-	ladder := c.getReasoningLadder()
-	var lastErr error
+type streamOutcome struct {
+	content         string
+	streamErr       error
+	contentFilter   bool
+	lengthTruncated bool
+}
 
-	userMsg := openai.ChatCompletionMessage{
-		Role:         openai.ChatMessageRoleUser,
-		MultiContent: historyParts,
-	}
-
+func buildChatMessages(systemPrompt string, historyParts []openai.ChatMessagePart, userQuestion string) []openai.ChatCompletionMessage {
 	messages := []openai.ChatCompletionMessage{
 		{
 			Role:    openai.ChatMessageRoleSystem,
 			Content: systemPrompt,
 		},
-		userMsg,
+		{
+			Role:         openai.ChatMessageRoleUser,
+			MultiContent: historyParts,
+		},
 	}
 
 	if strings.TrimSpace(userQuestion) != "" {
@@ -317,33 +319,84 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 			Content: userQuestion,
 		})
 	}
+	return messages
+}
+
+func isReasoningModel(model string) bool {
+	return strings.HasPrefix(model, "o1") ||
+		strings.HasPrefix(model, "o3") ||
+		strings.Contains(model, "thinking") ||
+		strings.Contains(model, "r1")
+}
+
+func buildChatRequest(model string, messages []openai.ChatCompletionMessage, effort string, reasoningModel bool) openai.ChatCompletionRequest {
+	req := openai.ChatCompletionRequest{
+		Model:    model,
+		Messages: messages,
+		Stream:   true,
+	}
+
+	if effort != "none" || reasoningModel {
+		req.MaxCompletionTokens = 8192
+		if effort != "none" {
+			req.ReasoningEffort = effort
+		}
+	} else {
+		req.MaxTokens = 8192
+	}
+	return req
+}
+
+func readChatStream(stream *openai.ChatCompletionStream) streamOutcome {
+	var contentBuilder strings.Builder
+	var outcome streamOutcome
+
+	for {
+		chunk, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		if recvErr != nil {
+			outcome.streamErr = recvErr
+			break
+		}
+
+		if len(chunk.Choices) > 0 {
+			if chunk.Choices[0].FinishReason == openai.FinishReasonContentFilter {
+				outcome.contentFilter = true
+			}
+			if chunk.Choices[0].FinishReason == openai.FinishReasonLength {
+				outcome.lengthTruncated = true
+			}
+			contentBuilder.WriteString(chunk.Choices[0].Delta.Content)
+		}
+	}
+
+	outcome.content = contentBuilder.String()
+	return outcome
+}
+
+func isContentFilterError(err error) bool {
+	if err == nil {
+		return false
+	}
+	errStr := err.Error()
+	return strings.Contains(errStr, "content_filter") || strings.Contains(errStr, "safety")
+}
+
+func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemPrompt string, historyParts []openai.ChatMessagePart, userQuestion string) (string, error) {
+	ladder := c.getReasoningLadder()
+	messages := buildChatMessages(systemPrompt, historyParts, userQuestion)
+	reasoningModel := isReasoningModel(c.cfg.AIModel)
+	var lastErr error
 
 	for attempt, effort := range ladder {
-		req := openai.ChatCompletionRequest{
-			Model:    c.cfg.AIModel,
-			Messages: messages,
-			Stream:   true,
-		}
-
-		isReasoningModel := strings.HasPrefix(c.cfg.AIModel, "o1") ||
-			strings.HasPrefix(c.cfg.AIModel, "o3") ||
-			strings.Contains(c.cfg.AIModel, "thinking") ||
-			strings.Contains(c.cfg.AIModel, "r1")
-
-		if effort != "none" || isReasoningModel {
-			req.MaxCompletionTokens = 8192
-			if effort != "none" {
-				req.ReasoningEffort = effort
-			}
-		} else {
-			req.MaxTokens = 8192
-		}
+		req := buildChatRequest(c.cfg.AIModel, messages, effort, reasoningModel)
 
 		stream, err := c.client.CreateChatCompletionStream(ctx, req)
 		if err != nil {
 			lastErr = err
-			errStr := err.Error()
-			if strings.Contains(errStr, "content_filter") || strings.Contains(errStr, "safety") {
+			if isContentFilterError(err) {
 				return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: %w", err)
 			}
 			if attempt < len(ladder)-1 {
@@ -353,50 +406,24 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 			break
 		}
 
-		var contentBuilder strings.Builder
-		var contentFilterTriggered bool
-		var lengthTruncated bool
-		var streamErr error
-
-		for {
-			chunk, recvErr := stream.Recv()
-			if errors.Is(recvErr, io.EOF) {
-				break
-			}
-			if recvErr != nil {
-				streamErr = recvErr
-				break
-			}
-
-			if len(chunk.Choices) > 0 {
-				if chunk.Choices[0].FinishReason == openai.FinishReasonContentFilter {
-					contentFilterTriggered = true
-				}
-				if chunk.Choices[0].FinishReason == openai.FinishReasonLength {
-					lengthTruncated = true
-				}
-				contentBuilder.WriteString(chunk.Choices[0].Delta.Content)
-			}
-		}
+		outcome := readChatStream(stream)
 		stream.Close()
 
-		if contentFilterTriggered {
+		if outcome.contentFilter {
 			return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: 内容触发安全过滤策略")
 		}
 
-		content := contentBuilder.String()
-		if streamErr == nil && content != "" {
-			if lengthTruncated {
+		if outcome.streamErr == nil && outcome.content != "" {
+			if outcome.lengthTruncated {
 				log.Printf("[AI] output hit token limit, content truncated")
 			}
-			return content, nil
+			return outcome.content, nil
 		}
 
-		if streamErr != nil {
-			lastErr = streamErr
-			errStr := streamErr.Error()
-			if strings.Contains(errStr, "content_filter") || strings.Contains(errStr, "safety") {
-				return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: %w", streamErr)
+		if outcome.streamErr != nil {
+			lastErr = outcome.streamErr
+			if isContentFilterError(outcome.streamErr) {
+				return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: %w", outcome.streamErr)
 			}
 		}
 
@@ -412,6 +439,14 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 	return "", fmt.Errorf("AI 请求未返回有效结果")
 }
 
+// summaryNotice 拼装分片提示，单片时直接就是场景说明
+func summaryNotice(index, total int, quoteNotice string) string {
+	if total <= 1 {
+		return quoteNotice
+	}
+	return fmt.Sprintf("【分段 %d/%d】\n%s", index, total, quoteNotice)
+}
+
 func (c *Client) SummarizeChat(ctx context.Context, messages []*storage.Message, quoteNotice string) (string, error) {
 	prompt := c.cfg.SystemPromptSummary
 	if prompt == "" {
@@ -419,7 +454,7 @@ func (c *Client) SummarizeChat(ctx context.Context, messages []*storage.Message,
 	}
 
 	parts := c.BuildChatHistoryParts(messages)
-	raw, err := c.CallChatModelWithReasoningRetry(ctx, prompt, parts, "")
+	raw, err := c.CallChatModelWithReasoningRetry(ctx, prompt, parts, summaryNotice(1, 1, quoteNotice))
 	if err != nil {
 		return "", err
 	}
@@ -483,7 +518,7 @@ func (c *Client) SummarizeChunksDigests(ctx context.Context, messages []*storage
 		}
 
 		parts := c.BuildChatHistoryParts(part)
-		chunkNotice := fmt.Sprintf("【分段 %d/%d】\n%s", len(digests)+1, total, quoteNotice)
+		chunkNotice := summaryNotice(len(digests)+1, total, quoteNotice)
 		raw, err := c.callWithRetry(ctx, 3, func() (string, error) {
 			return c.CallChatModelWithReasoningRetry(ctx, c.summaryChunkPrompt(), parts, chunkNotice)
 		})
