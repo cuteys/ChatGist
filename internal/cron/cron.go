@@ -130,6 +130,14 @@ func (r *Runner) notifySuperAdminsError(scene, groupID, groupName, diagnostics s
 	}
 }
 
+// displayModel 展示用模型名，隐藏路由前缀只留模型本体
+func displayModel(model string) string {
+	if i := strings.Index(model, "/"); i >= 0 {
+		return model[i+1:]
+	}
+	return model
+}
+
 func (r *Runner) sendRichMessage(chatID int64, blocks []format.RichBlock, rawMarkdown string) error {
 	chatIDStr := strconv.FormatInt(chatID, 10)
 
@@ -236,7 +244,7 @@ func (r *Runner) executeDailyTasks(ctx context.Context) {
 					Size: 6,
 					Text: map[string]interface{}{
 						"type": "code",
-						"text": r.cfg.AIModel,
+						"text": displayModel(r.cfg.AIModel),
 					},
 				},
 			)
