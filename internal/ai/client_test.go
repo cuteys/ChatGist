@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cuteys/ChatGist/internal/config"
 	openai "github.com/sashabaranov/go-openai"
@@ -94,18 +95,30 @@ func TestBuildChatMessages(t *testing.T) {
 	}
 }
 
-func TestIsContentFilterError(t *testing.T) {
-	if isContentFilterError(nil) {
-		t.Error("nil error should not be content filter")
+func TestContentFilterFatal(t *testing.T) {
+	if contentFilterFatal(nil) != nil {
+		t.Error("nil error should not be fatal")
 	}
-	if !isContentFilterError(errors.New("upstream content_filter blocked")) {
-		t.Error("content_filter error not detected")
+	if err := contentFilterFatal(errors.New("upstream content_filter blocked")); err == nil || !strings.Contains(err.Error(), "CONTENT_FILTER_TRIGGERED") {
+		t.Errorf("content_filter error not wrapped: %v", err)
 	}
-	if !isContentFilterError(errors.New("safety policy violation")) {
-		t.Error("safety error not detected")
+	if err := contentFilterFatal(errors.New("safety policy violation")); err == nil || !strings.Contains(err.Error(), "CONTENT_FILTER_TRIGGERED") {
+		t.Errorf("safety error not wrapped: %v", err)
 	}
-	if isContentFilterError(errors.New("timeout")) {
+	if contentFilterFatal(errors.New("timeout")) != nil {
 		t.Error("timeout misclassified as content filter")
+	}
+}
+
+func TestSleepBeforeRetryStopsOnCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if sleepBeforeRetry(ctx) {
+		t.Fatal("expected false for canceled context")
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("canceled sleep waited %v", elapsed)
 	}
 }
 
@@ -122,7 +135,7 @@ func TestGetReasoningLadder(t *testing.T) {
 		{"medium", true, "medium,low,none"},
 		{"low", true, "low,none"},
 		{"none", true, "none"},
-		{"weird", true, "none"},
+		{"weird", true, "medium,low,none"},
 	}
 	for _, c := range cases {
 		client := &Client{cfg: &config.Config{ReasoningEffort: c.effort, ReasoningFallback: c.fallback}}
@@ -193,5 +206,23 @@ func TestCallChatModelRetriesNextEffortOnError(t *testing.T) {
 	}
 	if atomic.LoadInt32(&calls) != 2 {
 		t.Fatalf("expected 2 attempts, got %d", calls)
+	}
+}
+
+func TestCallChatModelAbortsOnCanceledContextDuringRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	client := newStubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, "{\"error\":{\"message\":\"boom\",\"type\":\"server_error\"}}")
+	}, config.Config{AIModel: "test-model", ReasoningEffort: "low", ReasoningFallback: true})
+
+	start := time.Now()
+	_, err := client.CallChatModelWithReasoningRetry(ctx, "sys", nil, "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("aborted retry took %v, expected fast return", elapsed)
 	}
 }

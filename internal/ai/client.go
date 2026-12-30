@@ -42,11 +42,12 @@ func (c *Client) getReasoningLadder() []string {
 	if effort == "" {
 		effort = "medium"
 	}
+	if effort != "high" && effort != "medium" && effort != "low" && effort != "none" {
+		// 非法取值统一回落 medium，避免配置笔误静默关掉思考
+		log.Printf("[AI] invalid REASONING_EFFORT %q, falling back to medium", c.cfg.ReasoningEffort)
+		effort = "medium"
+	}
 	if !c.cfg.ReasoningFallback {
-		// 固定思考等级，失败不降级
-		if effort != "high" && effort != "medium" && effort != "low" && effort != "none" {
-			effort = "medium"
-		}
 		return []string{effort}
 	}
 	switch effort {
@@ -376,12 +377,26 @@ func readChatStream(stream *openai.ChatCompletionStream) streamOutcome {
 	return outcome
 }
 
-func isContentFilterError(err error) bool {
+// contentFilterFatal 把内容过滤类上游错误转成致命错误，其余返回 nil 交给调用方按可重试处理
+func contentFilterFatal(err error) error {
 	if err == nil {
-		return false
+		return nil
 	}
 	errStr := err.Error()
-	return strings.Contains(errStr, "content_filter") || strings.Contains(errStr, "safety")
+	if strings.Contains(errStr, "content_filter") || strings.Contains(errStr, "safety") {
+		return fmt.Errorf("CONTENT_FILTER_TRIGGERED: %w", err)
+	}
+	return nil
+}
+
+// sleepBeforeRetry 阶梯重试前等一秒，ctx 取消时立刻返回 false
+func sleepBeforeRetry(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(1 * time.Second):
+		return true
+	}
 }
 
 func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemPrompt string, historyParts []openai.ChatMessagePart, userQuestion string) (string, error) {
@@ -395,12 +410,14 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 
 		stream, err := c.client.CreateChatCompletionStream(ctx, req)
 		if err != nil {
-			lastErr = err
-			if isContentFilterError(err) {
-				return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: %w", err)
+			if fatal := contentFilterFatal(err); fatal != nil {
+				return "", fatal
 			}
+			lastErr = err
 			if attempt < len(ladder)-1 {
-				time.Sleep(1 * time.Second)
+				if !sleepBeforeRetry(ctx) {
+					return "", ctx.Err()
+				}
 				continue
 			}
 			break
@@ -421,14 +438,16 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 		}
 
 		if outcome.streamErr != nil {
-			lastErr = outcome.streamErr
-			if isContentFilterError(outcome.streamErr) {
-				return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: %w", outcome.streamErr)
+			if fatal := contentFilterFatal(outcome.streamErr); fatal != nil {
+				return "", fatal
 			}
+			lastErr = outcome.streamErr
 		}
 
 		if attempt < len(ladder)-1 {
-			time.Sleep(1 * time.Second)
+			if !sleepBeforeRetry(ctx) {
+				return "", ctx.Err()
+			}
 			continue
 		}
 	}
