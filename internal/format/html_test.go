@@ -6,15 +6,15 @@ func sampleBlocks() []RichBlock {
 	return []RichBlock{
 		{Type: BlockHeading, Text: "今日 <概览>"},
 		{Type: BlockParagraph, Text: []interface{}{
-			map[string]interface{}{"type": "bold", "text": "重点"},
+			InlineNode{Type: "bold", Text: "重点"},
 			" 与 ",
-			map[string]interface{}{"type": "italic", "text": "斜体"},
+			InlineNode{Type: "italic", Text: "斜体"},
 			" 与 ",
-			map[string]interface{}{"type": "code", "text": "code <x>"},
+			InlineNode{Type: "code", Text: "code <x>"},
 			" 与 ",
-			map[string]interface{}{"type": "url", "url": "https://example.com/?a=1&b=2", "text": "链接"},
+			InlineNode{Type: "url", URL: "https://example.com/?a=1&b=2", Text: "链接"},
 			" 与 ",
-			map[string]interface{}{"type": "mathematical_expression", "expression": "a<b"},
+			InlineNode{Type: "mathematical_expression", Expression: "a<b"},
 		}},
 		{Type: BlockQuote, Blocks: []RichBlock{{Type: BlockParagraph, Text: "引用内容"}}},
 		{Type: BlockDivider},
@@ -25,7 +25,7 @@ func sampleBlocks() []RichBlock {
 		}}}},
 		{Type: BlockTable, Cells: [][]RichTableCell{
 			{{Text: "列A", IsHeader: true}, {Text: "列B", IsHeader: true}},
-			{{Text: "1"}, {Text: []interface{}{map[string]interface{}{"type": "bold", "text": "2"}}}},
+			{{Text: "1"}, {Text: []interface{}{InlineNode{Type: "bold", Text: "2"}}}},
 		}},
 		{Type: BlockList, Items: []RichListItem{
 			{Blocks: []RichBlock{{Type: BlockParagraph, Text: "普通项"}}},

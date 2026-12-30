@@ -185,10 +185,7 @@ func expandMathPlaceholders(segment string, mathExprs []string) []interface{} {
 		}
 		idx, err := strconv.Atoi(segment[m[2]:m[3]])
 		if err == nil && idx >= 0 && idx < len(mathExprs) {
-			out = append(out, map[string]interface{}{
-				"type":       "mathematical_expression",
-				"expression": mathExprs[idx],
-			})
+			out = append(out, InlineNode{Type: "mathematical_expression", Expression: mathExprs[idx]})
 		}
 		lastIdx = m[1]
 	}
@@ -240,16 +237,16 @@ func parseInlineWithMath(text string, mathExprs []string) interface{} {
 		if m[4] != -1 && m[6] != -1 {
 			linkText := text[m[4]:m[5]]
 			url := text[m[6]:m[7]]
-			parts = append(parts, map[string]interface{}{
-				"type": "url",
-				"text": parseInlineWithMath(linkText, mathExprs),
-				"url":  url,
+			parts = append(parts, InlineNode{
+				Type: "url",
+				Text: parseInlineWithMath(linkText, mathExprs),
+				URL:  url,
 			})
 		} else if strings.HasPrefix(fullMatch, "http://") || strings.HasPrefix(fullMatch, "https://") {
-			parts = append(parts, map[string]interface{}{
-				"type": "url",
-				"text": "💬 原文",
-				"url":  fullMatch,
+			parts = append(parts, InlineNode{
+				Type: "url",
+				Text: "💬 原文",
+				URL:  fullMatch,
 			})
 		} else if m[8] != -1 || m[10] != -1 {
 			boldText := ""
@@ -258,19 +255,19 @@ func parseInlineWithMath(text string, mathExprs []string) interface{} {
 			} else {
 				boldText = text[m[10]:m[11]]
 			}
-			parts = append(parts, map[string]interface{}{
-				"type": "bold",
-				"text": parseInlineWithMath(boldText, mathExprs),
+			parts = append(parts, InlineNode{
+				Type: "bold",
+				Text: parseInlineWithMath(boldText, mathExprs),
 			})
 		} else if m[12] != -1 {
-			parts = append(parts, map[string]interface{}{
-				"type": "code",
-				"text": text[m[12]:m[13]],
+			parts = append(parts, InlineNode{
+				Type: "code",
+				Text: text[m[12]:m[13]],
 			})
 		} else if m[14] != -1 {
-			parts = append(parts, map[string]interface{}{
-				"type": "marked",
-				"text": parseInlineWithMath(text[m[14]:m[15]], mathExprs),
+			parts = append(parts, InlineNode{
+				Type: "marked",
+				Text: parseInlineWithMath(text[m[14]:m[15]], mathExprs),
 			})
 		} else if m[16] != -1 || m[18] != -1 {
 			italicText := ""
@@ -279,16 +276,16 @@ func parseInlineWithMath(text string, mathExprs []string) interface{} {
 			} else {
 				italicText = text[m[18]:m[19]]
 			}
-			parts = append(parts, map[string]interface{}{
-				"type": "italic",
-				"text": parseInlineWithMath(italicText, mathExprs),
+			parts = append(parts, InlineNode{
+				Type: "italic",
+				Text: parseInlineWithMath(italicText, mathExprs),
 			})
 		} else if m[20] != -1 {
 			cmd := text[m[20]:m[21]]
-			parts = append(parts, map[string]interface{}{
-				"type":        "bot_command",
-				"text":        "/" + cmd,
-				"bot_command": cmd,
+			parts = append(parts, InlineNode{
+				Type:       "bot_command",
+				Text:       "/" + cmd,
+				BotCommand: cmd,
 			})
 		} else {
 			parts = append(parts, expandMathPlaceholders(fullMatch, mathExprs)...)

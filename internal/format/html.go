@@ -17,13 +17,11 @@ func getTextString(text interface{}) string {
 	switch v := text.(type) {
 	case string:
 		return v
-	case map[string]interface{}:
-		if t, ok := v["text"]; ok {
-			return getTextString(t)
+	case InlineNode:
+		if v.Text != nil {
+			return getTextString(v.Text)
 		}
-		if expr, ok := v["expression"].(string); ok {
-			return expr
-		}
+		return v.Expression
 	case []interface{}:
 		var sb strings.Builder
 		for _, part := range v {
@@ -41,26 +39,23 @@ func formatInlineTextToHTML(text interface{}) string {
 	switch v := text.(type) {
 	case string:
 		return EscapeHTML(v)
-	case map[string]interface{}:
-		tp, _ := v["type"].(string)
-		subText := formatInlineTextToHTML(v["text"])
-		switch tp {
+	case InlineNode:
+		subText := formatInlineTextToHTML(v.Text)
+		switch v.Type {
 		case "bold":
 			return fmt.Sprintf("<b>%s</b>", subText)
 		case "italic":
 			return fmt.Sprintf("<i>%s</i>", subText)
 		case "code":
-			return fmt.Sprintf("<code>%s</code>", EscapeHTML(getTextString(v["text"])))
+			return fmt.Sprintf("<code>%s</code>", EscapeHTML(getTextString(v.Text)))
 		case "marked":
 			return fmt.Sprintf("<b>[%s]</b>", subText)
 		case "bot_command":
-			return fmt.Sprintf("<code>%s</code>", EscapeHTML(getTextString(v["text"])))
+			return fmt.Sprintf("<code>%s</code>", EscapeHTML(getTextString(v.Text)))
 		case "mathematical_expression":
-			expr, _ := v["expression"].(string)
-			return fmt.Sprintf("<code>%s</code>", EscapeHTML(expr))
+			return fmt.Sprintf("<code>%s</code>", EscapeHTML(v.Expression))
 		case "url", "link":
-			u, _ := v["url"].(string)
-			return fmt.Sprintf("<a href=\"%s\">%s</a>", EscapeHTML(u), subText)
+			return fmt.Sprintf("<a href=\"%s\">%s</a>", EscapeHTML(v.URL), subText)
 		default:
 			return subText
 		}

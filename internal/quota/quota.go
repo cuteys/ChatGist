@@ -72,17 +72,7 @@ func (m *Manager) CheckAndIncrementQuota(userID, command string) (bool, int, int
 	limit := m.GetCommandLimit(command)
 	today := m.GetTodayDateString()
 
-	// 判定与自增合并成一条语句，避免并发下先查后写超发
-	query := `
-		INSERT INTO UserUsage (userId, date, command, count)
-		VALUES (?, ?, ?, 1)
-		ON CONFLICT(userId, date, command)
-		DO UPDATE SET count = count + 1
-		WHERE count < ?
-		RETURNING count
-	`
-	var count int
-	err := m.storage.DB().QueryRow(query, uid, today, command, limit).Scan(&count)
+	count, err := m.storage.IncrementUsage(uid, today, command, limit)
 	if err == nil {
 		return true, count, limit, false
 	}
@@ -92,12 +82,8 @@ func (m *Manager) CheckAndIncrementQuota(userID, command string) (bool, int, int
 	}
 
 	current := limit
-	if err := m.storage.DB().QueryRow(
-		"SELECT count FROM UserUsage WHERE userId = ? AND date = ? AND command = ?",
-		uid, today, command,
-	).Scan(&current); err != nil {
-		// 已被拒绝时读不到真实计数就按上限展示
-		current = limit
+	if got, err := m.storage.GetUsageCount(uid, today, command); err == nil {
+		current = got
 	}
 	return false, current, limit, false
 }
@@ -120,24 +106,8 @@ func (m *Manager) GetUserQuotaStatus(userID string) (*UserQuotaStatus, error) {
 		"query":   m.GetCommandLimit("query"),
 	}
 
-	usage := make(map[string]int)
-	rows, err := m.storage.DB().Query(
-		"SELECT command, count FROM UserUsage WHERE userId = ? AND date = ?",
-		uid, today,
-	)
+	usage, err := m.storage.GetUsageByCommand(uid, today)
 	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var cmd string
-		var count int
-		if err := rows.Scan(&cmd, &count); err != nil {
-			return nil, err
-		}
-		usage[cmd] = count
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
@@ -151,6 +121,5 @@ func (m *Manager) GetUserQuotaStatus(userID string) (*UserQuotaStatus, error) {
 
 func (m *Manager) CleanOldQuotaRecords() error {
 	cutoff := time.Now().In(timex.Location()).AddDate(0, 0, -7).Format("2006-01-02")
-	_, err := m.storage.DB().Exec("DELETE FROM UserUsage WHERE date < ?", cutoff)
-	return err
+	return m.storage.DeleteUsageBefore(cutoff)
 }

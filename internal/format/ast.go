@@ -1,6 +1,7 @@
 package format
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +10,33 @@ import (
 	"github.com/cuteys/ChatGist/internal/telegram"
 	"github.com/cuteys/ChatGist/internal/timex"
 )
+
+// InlineNode 内联样式节点，JSON 形状与 Telegram 富文本内联节点保持一致
+type InlineNode struct {
+	Type       string
+	Text       interface{}
+	URL        string
+	Expression string
+	BotCommand string
+}
+
+// MarshalJSON 只输出有值的字段，避免空值改变发往 Telegram 的报文
+func (n InlineNode) MarshalJSON() ([]byte, error) {
+	payload := map[string]interface{}{"type": n.Type}
+	if n.Text != nil {
+		payload["text"] = n.Text
+	}
+	if n.URL != "" {
+		payload["url"] = n.URL
+	}
+	if n.Expression != "" {
+		payload["expression"] = n.Expression
+	}
+	if n.BotCommand != "" {
+		payload["bot_command"] = n.BotCommand
+	}
+	return json.Marshal(payload)
+}
 
 type RichBlockType string
 
@@ -94,8 +122,8 @@ func BuildWhitelistRichBlocks(groups []*storage.WhitelistGroup) []RichBlock {
 		}
 		rows = append(rows, []RichTableCell{
 			{Text: fmt.Sprintf("%d", idx+1), Align: "center"},
-			{Text: map[string]interface{}{"type": "bold", "text": groupName}, Align: "left"},
-			{Text: map[string]interface{}{"type": "code", "text": g.GroupID}, Align: "center"},
+			{Text: InlineNode{Type: "bold", Text: groupName}, Align: "left"},
+			{Text: InlineNode{Type: "code", Text: g.GroupID}, Align: "center"},
 			{Text: addedBy, Align: "center"},
 			{Text: formatTimeBeijing(g.CreatedAt), Align: "center"},
 		})
@@ -163,8 +191,8 @@ func BuildAdminsRichBlocks(envAdmins []string, dbAdmins []*storage.Admin) []Rich
 		for idx, id := range envAdmins {
 			envCells = append(envCells, []RichTableCell{
 				{Text: fmt.Sprintf("%d", idx+1), Align: "center"},
-				{Text: map[string]interface{}{"type": "code", "text": id}, Align: "center"},
-				{Text: map[string]interface{}{"type": "marked", "text": "超级管理员"}, Align: "center"},
+				{Text: InlineNode{Type: "code", Text: id}, Align: "center"},
+				{Text: InlineNode{Type: "marked", Text: "超级管理员"}, Align: "center"},
 			})
 		}
 		blocks = append(blocks, RichBlock{
@@ -207,8 +235,8 @@ func BuildAdminsRichBlocks(envAdmins []string, dbAdmins []*storage.Admin) []Rich
 			}
 			dbCells = append(dbCells, []RichTableCell{
 				{Text: fmt.Sprintf("%d", idx+1), Align: "center"},
-				{Text: map[string]interface{}{"type": "bold", "text": name}, Align: "left"},
-				{Text: map[string]interface{}{"type": "code", "text": adm.UserID}, Align: "center"},
+				{Text: InlineNode{Type: "bold", Text: name}, Align: "left"},
+				{Text: InlineNode{Type: "code", Text: adm.UserID}, Align: "center"},
 				{Text: addedBy, Align: "center"},
 				{Text: formatTimeBeijing(adm.CreatedAt), Align: "center"},
 			})
@@ -267,10 +295,10 @@ func BuildQueryRichBlocks(keyword string, totalCount int, pageResults []*storage
 		var contentCell interface{} = preview
 		if r.MessageID > 0 && r.GroupID != "" {
 			link := fmt.Sprintf("https://t.me/c/%s/%d", telegram.CleanGroupID(r.GroupID), r.MessageID)
-			contentCell = map[string]interface{}{
-				"type": "url",
-				"text": preview,
-				"url":  link,
+			contentCell = InlineNode{
+				Type: "url",
+				Text: preview,
+				URL:  link,
 			}
 		}
 
@@ -285,7 +313,7 @@ func BuildQueryRichBlocks(keyword string, totalCount int, pageResults []*storage
 
 		tableRows = append(tableRows, []RichTableCell{
 			{Text: fmt.Sprintf("%d", globalIdx), Align: "center"},
-			{Text: map[string]interface{}{"type": "bold", "text": userName}, Align: "left"},
+			{Text: InlineNode{Type: "bold", Text: userName}, Align: "left"},
 			{Text: contentCell, Align: "left"},
 		})
 	}

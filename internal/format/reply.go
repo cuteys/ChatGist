@@ -16,10 +16,7 @@ func BuildReplyBlocks(raw string, quoteNotice string, model string) []RichBlock 
 		RichBlock{
 			Type: BlockHeading,
 			Size: 6,
-			Text: map[string]interface{}{
-				"type": "code",
-				"text": DisplayModel(model),
-			},
+			Text: InlineNode{Type: "code", Text: DisplayModel(model)},
 		},
 	)
 }

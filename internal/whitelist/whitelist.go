@@ -123,11 +123,7 @@ func (m *Manager) AddGroup(groupID, groupName, addedBy string) error {
 	if name == "" {
 		name = "未命名群组"
 	}
-	query := `
-		INSERT OR REPLACE INTO WhitelistGroups (groupId, groupName, addedBy, createdAt)
-		VALUES (?, ?, ?, ?)
-	`
-	_, err := m.storage.DB().Exec(query, groupID, name, addedBy, time.Now().UnixMilli())
+	err := m.storage.UpsertWhitelistGroup(groupID, name, addedBy, time.Now().UnixMilli())
 	if err == nil {
 		m.InvalidateCache()
 	}
@@ -135,7 +131,7 @@ func (m *Manager) AddGroup(groupID, groupName, addedBy string) error {
 }
 
 func (m *Manager) RemoveGroup(groupID string) error {
-	_, err := m.storage.DB().Exec("DELETE FROM WhitelistGroups WHERE groupId = ?", groupID)
+	err := m.storage.DeleteWhitelistGroup(groupID)
 	if err == nil {
 		m.InvalidateCache()
 	}
@@ -143,21 +139,7 @@ func (m *Manager) RemoveGroup(groupID string) error {
 }
 
 func (m *Manager) GetWhitelistedGroups() ([]*storage.WhitelistGroup, error) {
-	rows, err := m.storage.DB().Query("SELECT groupId, groupName, addedBy, createdAt FROM WhitelistGroups ORDER BY createdAt DESC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var list []*storage.WhitelistGroup
-	for rows.Next() {
-		g := &storage.WhitelistGroup{}
-		if err := rows.Scan(&g.GroupID, &g.GroupName, &g.AddedBy, &g.CreatedAt); err != nil {
-			return nil, err
-		}
-		list = append(list, g)
-	}
-	return list, nil
+	return m.storage.ListWhitelistGroups()
 }
 
 func (m *Manager) AddAdmin(userID, userName, addedBy string) error {
@@ -165,11 +147,7 @@ func (m *Manager) AddAdmin(userID, userName, addedBy string) error {
 	if name == "" {
 		name = "未命名管理员"
 	}
-	query := `
-		INSERT OR REPLACE INTO Admins (userId, userName, addedBy, createdAt)
-		VALUES (?, ?, ?, ?)
-	`
-	_, err := m.storage.DB().Exec(query, userID, name, addedBy, time.Now().UnixMilli())
+	err := m.storage.UpsertAdmin(userID, name, addedBy, time.Now().UnixMilli())
 	if err == nil {
 		m.InvalidateAdminCache()
 	}
@@ -177,7 +155,7 @@ func (m *Manager) AddAdmin(userID, userName, addedBy string) error {
 }
 
 func (m *Manager) RemoveAdmin(userID string) error {
-	_, err := m.storage.DB().Exec("DELETE FROM Admins WHERE userId = ?", userID)
+	err := m.storage.DeleteAdmin(userID)
 	if err == nil {
 		m.InvalidateAdminCache()
 	}
@@ -185,21 +163,7 @@ func (m *Manager) RemoveAdmin(userID string) error {
 }
 
 func (m *Manager) GetAdmins() ([]*storage.Admin, error) {
-	rows, err := m.storage.DB().Query("SELECT userId, userName, addedBy, createdAt FROM Admins ORDER BY createdAt DESC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var list []*storage.Admin
-	for rows.Next() {
-		a := &storage.Admin{}
-		if err := rows.Scan(&a.UserID, &a.UserName, &a.AddedBy, &a.CreatedAt); err != nil {
-			return nil, err
-		}
-		list = append(list, a)
-	}
-	return list, nil
+	return m.storage.ListAdmins()
 }
 
 func (m *Manager) GetSuperAdminIDs() []string {

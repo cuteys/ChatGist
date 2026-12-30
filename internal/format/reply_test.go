@@ -17,8 +17,8 @@ func TestBuildReplyBlocksWrapsQuoteAndFooter(t *testing.T) {
 	if last.Type != BlockHeading || last.Size != 6 {
 		t.Errorf("last block should be model footer heading, got %+v", last)
 	}
-	footerText, ok := last.Text.(map[string]interface{})
-	if !ok || footerText["text"] != "deepseek-v4.1-flash" {
+	footerNode, ok := last.Text.(InlineNode)
+	if !ok || footerNode.Text != "deepseek-v4.1-flash" {
 		t.Errorf("footer should hide routing prefix, got %+v", last.Text)
 	}
 	if blocks[len(blocks)-2].Type != BlockDivider {

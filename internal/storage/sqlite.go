@@ -133,10 +133,6 @@ func (s *Storage) Close() error {
 	return s.db.Close()
 }
 
-func (s *Storage) DB() *sql.DB {
-	return s.db
-}
-
 func (s *Storage) IsDuplicateUpdate(updateID int64) bool {
 	now := time.Now().UnixMilli()
 	res, err := s.db.Exec("INSERT OR IGNORE INTO ProcessedUpdates (updateId, createdAt) VALUES (?, ?)", updateID, now)
