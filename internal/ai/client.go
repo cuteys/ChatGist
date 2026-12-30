@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -431,6 +432,27 @@ func (c *Client) SummarizeChatChunked(ctx context.Context, messages []*storage.M
 	return c.SummarizeDigests(ctx, quoteNotice, digests)
 }
 
+// callWithRetry 对上游偶发 504/超时做原请求退避重试，ctx 取消立即让路
+func (c *Client) callWithRetry(ctx context.Context, attempts int, call func() (string, error)) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(time.Duration(5*attempt) * time.Second):
+			}
+		}
+		raw, err := call()
+		if err == nil {
+			return raw, nil
+		}
+		lastErr = err
+		log.Printf("[AI] request failed (attempt %d/%d): %v", attempt+1, attempts, err)
+	}
+	return "", lastErr
+}
+
 // SummarizeChunksDigests 仅产出各分片的中间摘要，供外部与既有分段摘要合并
 func (c *Client) SummarizeChunksDigests(ctx context.Context, messages []*storage.Message, quoteNotice string) ([]string, error) {
 	chunkSize := c.chunkSize()
@@ -446,9 +468,11 @@ func (c *Client) SummarizeChunksDigests(ctx context.Context, messages []*storage
 
 		parts := c.BuildChatHistoryParts(part)
 		chunkNotice := fmt.Sprintf("【分段 %d/%d】\n%s", len(digests)+1, total, quoteNotice)
-		raw, err := c.CallChatModelWithReasoningRetry(ctx, c.summaryChunkPrompt(), parts, chunkNotice)
+		raw, err := c.callWithRetry(ctx, 3, func() (string, error) {
+			return c.CallChatModelWithReasoningRetry(ctx, c.summaryChunkPrompt(), parts, chunkNotice)
+		})
 		if err != nil {
-			return nil, fmt.Errorf("分片 %d/%d 总结失败: %w", len(digests)+1, total, err)
+			return nil, fmt.Errorf("分片 %d/%d 总结失败(含重试): %w", len(digests)+1, total, err)
 		}
 		digests = append(digests, raw)
 	}
@@ -465,7 +489,9 @@ func (c *Client) SummarizeDigests(ctx context.Context, quoteNotice string, diges
 	userQ := fmt.Sprintf("%s\n\n以下是一天内各分段的摘要，请合并为一份最终总结，链接沿用摘要中已有的真实链接：\n\n%s",
 		quoteNotice, strings.Join(digests, "\n\n---\n\n"))
 
-	raw, err := c.CallChatModelWithReasoningRetry(ctx, prompt, nil, userQ)
+	raw, err := c.callWithRetry(ctx, 3, func() (string, error) {
+		return c.CallChatModelWithReasoningRetry(ctx, prompt, nil, userQ)
+	})
 	if err != nil {
 		return "", fmt.Errorf("分段摘要合并失败: %w", err)
 	}
