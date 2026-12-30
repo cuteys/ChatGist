@@ -169,7 +169,7 @@ func (b *Bot) sendRichMessage(chatID int64, blocks []format.RichBlock, rawMarkdo
 	// 4. 纯文本兜底
 	plainText := format.RichBlocksToPlainText(blocks)
 	plainChunks := telegram.SplitMessage(plainText, 4000)
-	for idx, chunk := range chunks {
+	for idx, chunk := range plainChunks {
 		var chunkMarkup *telegram.InlineKeyboardMarkup
 		if idx == len(plainChunks)-1 {
 			chunkMarkup = markup

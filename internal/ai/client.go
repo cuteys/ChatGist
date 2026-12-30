@@ -331,12 +331,12 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 			strings.Contains(c.cfg.AIModel, "r1")
 
 		if effort != "none" || isReasoningModel {
-			req.MaxCompletionTokens = 4096
+			req.MaxCompletionTokens = 8192
 			if effort != "none" {
 				req.ReasoningEffort = effort
 			}
 		} else {
-			req.MaxTokens = 4096
+			req.MaxTokens = 8192
 		}
 
 		stream, err := c.client.CreateChatCompletionStream(ctx, req)
@@ -355,6 +355,7 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 
 		var contentBuilder strings.Builder
 		var contentFilterTriggered bool
+		var lengthTruncated bool
 		var streamErr error
 
 		for {
@@ -371,6 +372,9 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 				if chunk.Choices[0].FinishReason == openai.FinishReasonContentFilter {
 					contentFilterTriggered = true
 				}
+				if chunk.Choices[0].FinishReason == openai.FinishReasonLength {
+					lengthTruncated = true
+				}
 				contentBuilder.WriteString(chunk.Choices[0].Delta.Content)
 			}
 		}
@@ -382,6 +386,9 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 
 		content := contentBuilder.String()
 		if streamErr == nil && content != "" {
+			if lengthTruncated {
+				log.Printf("[AI] output hit token limit, content truncated")
+			}
 			return content, nil
 		}
 
