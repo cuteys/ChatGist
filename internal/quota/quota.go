@@ -7,6 +7,7 @@ import (
 
 	"github.com/cuteys/ChatGist/internal/config"
 	"github.com/cuteys/ChatGist/internal/storage"
+	"github.com/cuteys/ChatGist/internal/timex"
 	"github.com/cuteys/ChatGist/internal/whitelist"
 )
 
@@ -37,42 +38,29 @@ func New(cfg *config.Config, store *storage.Storage, wl *whitelist.Manager) *Man
 }
 
 func (m *Manager) GetTodayDateString() string {
-	loc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		loc = time.FixedZone("CST", 8*3600)
-	}
-	return time.Now().In(loc).Format("2006-01-02")
+	return time.Now().In(timex.Location()).Format("2006-01-02")
 }
 
+// GetCommandLimit 解析命令日限额，未配置时回落到用户总限额与内置默认值
 func (m *Manager) GetCommandLimit(command string) int {
+	var configured, fallback int
 	switch command {
 	case "summary":
-		if m.cfg.LimitSummary > 0 {
-			return m.cfg.LimitSummary
-		}
-		if m.cfg.UserDailyLimit > 0 {
-			return m.cfg.UserDailyLimit
-		}
-		return 5
+		configured, fallback = m.cfg.LimitSummary, 5
 	case "ask":
-		if m.cfg.LimitAsk > 0 {
-			return m.cfg.LimitAsk
-		}
-		if m.cfg.UserDailyLimit > 0 {
-			return m.cfg.UserDailyLimit
-		}
-		return 5
+		configured, fallback = m.cfg.LimitAsk, 5
 	case "query":
-		if m.cfg.LimitQuery > 0 {
-			return m.cfg.LimitQuery
-		}
-		if m.cfg.UserDailyLimit > 0 {
-			return m.cfg.UserDailyLimit
-		}
-		return 20
+		configured, fallback = m.cfg.LimitQuery, 20
 	default:
 		return 5
 	}
+	if configured > 0 {
+		return configured
+	}
+	if m.cfg.UserDailyLimit > 0 {
+		return m.cfg.UserDailyLimit
+	}
+	return fallback
 }
 
 func (m *Manager) CheckAndIncrementQuota(userID, command string) (bool, int, int, bool) {
@@ -162,11 +150,7 @@ func (m *Manager) GetUserQuotaStatus(userID string) (*UserQuotaStatus, error) {
 }
 
 func (m *Manager) CleanOldQuotaRecords() error {
-	loc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		loc = time.FixedZone("CST", 8*3600)
-	}
-	cutoff := time.Now().In(loc).AddDate(0, 0, -7).Format("2006-01-02")
-	_, err = m.storage.DB().Exec("DELETE FROM UserUsage WHERE date < ?", cutoff)
+	cutoff := time.Now().In(timex.Location()).AddDate(0, 0, -7).Format("2006-01-02")
+	_, err := m.storage.DB().Exec("DELETE FROM UserUsage WHERE date < ?", cutoff)
 	return err
 }

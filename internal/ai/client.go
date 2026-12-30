@@ -14,6 +14,7 @@ import (
 	"github.com/cuteys/ChatGist/internal/config"
 	"github.com/cuteys/ChatGist/internal/storage"
 	"github.com/cuteys/ChatGist/internal/telegram"
+	"github.com/cuteys/ChatGist/internal/timex"
 	openai "github.com/sashabaranov/go-openai"
 )
 
@@ -66,11 +67,7 @@ func formatMessageTime(ts int64, defaultStr string) string {
 	if ts <= 0 {
 		return defaultStr
 	}
-	loc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		loc = time.FixedZone("CST", 8*3600)
-	}
-	t := time.UnixMilli(ts).In(loc)
+	t := time.UnixMilli(ts).In(timex.Location())
 	return t.Format("2006-01-02 15:04:05")
 }
 

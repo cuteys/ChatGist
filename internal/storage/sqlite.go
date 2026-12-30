@@ -194,8 +194,7 @@ func (s *Storage) GetRecentMessages(groupID string, limit int, sinceTimeStamp in
 	var err error
 
 	if sinceTimeStamp > 0 {
-		query = `
-			SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
+		query = "SELECT " + messageColumns + `
 			FROM Messages
 			WHERE groupId = ? AND timeStamp >= ?
 			ORDER BY timeStamp ASC
@@ -203,10 +202,9 @@ func (s *Storage) GetRecentMessages(groupID string, limit int, sinceTimeStamp in
 		rows, err = s.db.Query(query, groupID, sinceTimeStamp)
 	} else {
 		// 按时间倒序拉取最新 N 条，再子查询正序排列供模型理解时序
-		query = `
-			SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
+		query = "SELECT " + messageColumns + `
 			FROM (
-				SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
+				SELECT ` + messageColumns + `
 				FROM Messages
 				WHERE groupId = ?
 				ORDER BY timeStamp DESC
@@ -222,6 +220,13 @@ func (s *Storage) GetRecentMessages(groupID string, limit int, sinceTimeStamp in
 	}
 	defer rows.Close()
 
+	return scanMessages(rows)
+}
+
+const messageColumns = "id, groupId, timeStamp, userName, content, messageId, groupName, messageTime"
+
+// scanMessages 统一扫描消息列，避免列清单与 Scan 字段在多处漂移
+func scanMessages(rows *sql.Rows) ([]*Message, error) {
 	var list []*Message
 	for rows.Next() {
 		m := &Message{}
@@ -230,7 +235,7 @@ func (s *Storage) GetRecentMessages(groupID string, limit int, sinceTimeStamp in
 		}
 		list = append(list, m)
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
 func (s *Storage) GetMessagesAround(groupID string, targetMsgID int64, fallbackTime int64, beforeLimit, afterLimit int) ([]*Message, error) {
@@ -250,10 +255,9 @@ func (s *Storage) GetMessagesAround(groupID string, targetMsgID int64, fallbackT
 	}
 
 	// 以引用消息为锚点截取前 N 条（含目标本身）与后 M 条，兼顾同秒消息按 messageId 严格定序
-	query := `
-		SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime FROM (
+	query := "SELECT " + messageColumns + ` FROM (
 			SELECT * FROM (
-				SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
+				SELECT ` + messageColumns + `
 				FROM Messages
 				WHERE groupId = ? AND (timeStamp < ? OR (timeStamp = ? AND messageId <= ?))
 				ORDER BY timeStamp DESC, messageId DESC
@@ -261,7 +265,7 @@ func (s *Storage) GetMessagesAround(groupID string, targetMsgID int64, fallbackT
 			)
 			UNION ALL
 			SELECT * FROM (
-				SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
+				SELECT ` + messageColumns + `
 				FROM Messages
 				WHERE groupId = ? AND (timeStamp > ? OR (timeStamp = ? AND messageId > ?))
 				ORDER BY timeStamp ASC, messageId ASC
@@ -279,23 +283,14 @@ func (s *Storage) GetMessagesAround(groupID string, targetMsgID int64, fallbackT
 	}
 	defer rows.Close()
 
-	var list []*Message
-	for rows.Next() {
-		m := &Message{}
-		if err := rows.Scan(&m.ID, &m.GroupID, &m.TimeStamp, &m.UserName, &m.Content, &m.MessageID, &m.GroupName, &m.MessageTime); err != nil {
-			return nil, err
-		}
-		list = append(list, m)
-	}
-	return list, nil
+	return scanMessages(rows)
 }
 
 func (s *Storage) GetMessagesBetween(groupID string, startTime, endTime int64) ([]*Message, error) {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
 
-	query := `
-		SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
+	query := "SELECT " + messageColumns + `
 		FROM Messages
 		WHERE groupId = ? AND timeStamp >= ? AND timeStamp <= ?
 		ORDER BY timeStamp ASC, messageId ASC
@@ -306,15 +301,7 @@ func (s *Storage) GetMessagesBetween(groupID string, startTime, endTime int64) (
 	}
 	defer rows.Close()
 
-	var list []*Message
-	for rows.Next() {
-		m := &Message{}
-		if err := rows.Scan(&m.ID, &m.GroupID, &m.TimeStamp, &m.UserName, &m.Content, &m.MessageID, &m.GroupName, &m.MessageTime); err != nil {
-			return nil, err
-		}
-		list = append(list, m)
-	}
-	return list, nil
+	return scanMessages(rows)
 }
 
 func (s *Storage) QueryMessages(groupID, keyword string, limit, offset int) ([]*Message, int, error) {
@@ -333,10 +320,9 @@ func (s *Storage) QueryMessages(groupID, keyword string, limit, offset int) ([]*
 		return nil, 0, err
 	}
 
-	selectQuery := `
-		SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
+	selectQuery := "SELECT " + messageColumns + `
 		FROM Messages
-		WHERE groupId = ? AND content LIKE ? AND content NOT LIKE 'data:image/%'
+		WHERE groupId = ? AND content LIKE ? AND content NOT LIKE 'data:image/%%'
 		ORDER BY timeStamp DESC
 		LIMIT ? OFFSET ?
 	`
@@ -346,13 +332,9 @@ func (s *Storage) QueryMessages(groupID, keyword string, limit, offset int) ([]*
 	}
 	defer rows.Close()
 
-	var list []*Message
-	for rows.Next() {
-		m := &Message{}
-		if err := rows.Scan(&m.ID, &m.GroupID, &m.TimeStamp, &m.UserName, &m.Content, &m.MessageID, &m.GroupName, &m.MessageTime); err != nil {
-			return nil, 0, err
-		}
-		list = append(list, m)
+	list, err := scanMessages(rows)
+	if err != nil {
+		return nil, 0, err
 	}
 	return list, count, nil
 }

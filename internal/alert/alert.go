@@ -8,6 +8,7 @@ import (
 
 	"github.com/cuteys/ChatGist/internal/config"
 	"github.com/cuteys/ChatGist/internal/telegram"
+	"github.com/cuteys/ChatGist/internal/timex"
 )
 
 type Details struct {
@@ -41,8 +42,7 @@ func BuildText(cfg *config.Config, d Details, now time.Time) string {
 		sanitizedErr = string(errRunes[:1500]) + "...[TRUNCATED]"
 	}
 
-	loc := time.FixedZone("CST", 8*3600)
-	timeStr := now.In(loc).Format("2006-01-02 15:04:05")
+	timeStr := now.In(timex.Location()).Format("2006-01-02 15:04:05")
 
 	var sb strings.Builder
 	sb.WriteString("🚨 【ChatGist 系统异常告警】\n")

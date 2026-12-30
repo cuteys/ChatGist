@@ -7,6 +7,7 @@ import (
 
 	"github.com/cuteys/ChatGist/internal/storage"
 	"github.com/cuteys/ChatGist/internal/telegram"
+	"github.com/cuteys/ChatGist/internal/timex"
 )
 
 type RichBlockType string
@@ -53,8 +54,7 @@ func formatTimeBeijing(msec int64) string {
 	if msec <= 0 {
 		return "未知"
 	}
-	loc := time.FixedZone("CST", 8*3600)
-	t := time.UnixMilli(msec).In(loc)
+	t := time.UnixMilli(msec).In(timex.Location())
 	return t.Format("01-02 15:04")
 }
 

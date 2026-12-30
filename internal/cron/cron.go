@@ -10,10 +10,12 @@ import (
 	"github.com/cuteys/ChatGist/internal/ai"
 	"github.com/cuteys/ChatGist/internal/alert"
 	"github.com/cuteys/ChatGist/internal/config"
+	"github.com/cuteys/ChatGist/internal/delivery"
 	"github.com/cuteys/ChatGist/internal/format"
 	"github.com/cuteys/ChatGist/internal/quota"
 	"github.com/cuteys/ChatGist/internal/storage"
 	"github.com/cuteys/ChatGist/internal/telegram"
+	"github.com/cuteys/ChatGist/internal/timex"
 	"github.com/cuteys/ChatGist/internal/whitelist"
 )
 
@@ -52,10 +54,7 @@ func (r *Runner) Start(ctx context.Context) {
 
 	log.Printf("[Cron] Daily cron scheduler started (target: %02d:00 Beijing Time)...", r.cfg.CronHourBeijing)
 
-	loc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		loc = time.FixedZone("CST", 8*3600)
-	}
+	loc := timex.Location()
 
 	go func() {
 		for {
@@ -89,55 +88,7 @@ func (r *Runner) notifySuperAdminsError(scene, groupID, groupName, diagnostics s
 }
 
 func (r *Runner) sendRichMessage(chatID int64, blocks []format.RichBlock, rawMarkdown string) error {
-	chatIDStr := strconv.FormatInt(chatID, 10)
-
-	// 1. 尝试原生 AST blocks 模式
-	astReq := telegram.SendRichMessagePayload{
-		ChatID: chatIDStr,
-		RichMessage: &telegram.RichMessageContent{
-			Blocks: blocks,
-		},
-	}
-	if err := r.tg.SendRichMessageRaw(astReq); err == nil {
-		return nil
-	}
-
-	// 2. 尝试原生 Markdown 模式
-	if rawMarkdown != "" {
-		mdReq := telegram.SendRichMessagePayload{
-			ChatID: chatIDStr,
-			RichMessage: &telegram.RichMessageContent{
-				Markdown: rawMarkdown,
-			},
-		}
-		if err := r.tg.SendRichMessageRaw(mdReq); err == nil {
-			return nil
-		}
-	}
-
-	// 3. HTML 模式降级
-	htmlText := format.RichBlocksToHTML(blocks)
-	chunks := telegram.SplitMessage(htmlText, 4000)
-	htmlOk := true
-
-	for _, chunk := range chunks {
-		_, err := r.tg.SendMessage(chatID, chunk, "HTML", 0, nil)
-		if err != nil {
-			htmlOk = false
-			break
-		}
-	}
-	if htmlOk {
-		return nil
-	}
-
-	// 4. 纯文本兜底
-	plainText := format.RichBlocksToPlainText(blocks)
-	plainChunks := telegram.SplitMessage(plainText, 4000)
-	for _, chunk := range plainChunks {
-		_, _ = r.tg.SendMessage(chatID, chunk, "", 0, nil)
-	}
-	return nil
+	return delivery.SendRich(r.tg, chatID, blocks, rawMarkdown, 0, nil)
 }
 
 func (r *Runner) executeDailyTasks(ctx context.Context) {
@@ -169,28 +120,7 @@ func (r *Runner) executeDailyTasks(ctx context.Context) {
 				continue // 无分段且24小时内发言不足5条的低活跃群组跳过
 			}
 
-			blocks := format.ParseRichMessageResponse(raw)
-			blocks = append([]format.RichBlock{
-				{
-					Type: format.BlockQuote,
-					Blocks: []format.RichBlock{
-						{Type: format.BlockParagraph, Text: quoteNotice},
-					},
-				},
-			}, blocks...)
-
-			blocks = append(blocks,
-				format.RichBlock{Type: format.BlockDivider},
-				format.RichBlock{
-					Type: format.BlockHeading,
-					Size: 6,
-					Text: map[string]interface{}{
-						"type": "code",
-						"text": format.DisplayModel(r.cfg.AIModel),
-					},
-				},
-			)
-
+			blocks := format.BuildReplyBlocks(raw, quoteNotice, r.cfg.AIModel)
 			_ = r.sendRichMessage(chatID, blocks, raw)
 			time.Sleep(2 * time.Second) // 群组间发送间隔避让 Telegram API 限速
 		}

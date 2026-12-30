@@ -10,6 +10,7 @@ import (
 	"github.com/cuteys/ChatGist/internal/og"
 	"github.com/cuteys/ChatGist/internal/storage"
 	"github.com/cuteys/ChatGist/internal/telegram"
+	"github.com/cuteys/ChatGist/internal/timex"
 )
 
 func (b *Bot) handleIngest(msg *telegram.Message) {
@@ -92,11 +93,7 @@ func (b *Bot) handleIngest(msg *telegram.Message) {
 		msgTime = time.Unix(msg.Date, 0)
 	}
 
-	loc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		loc = time.FixedZone("CST", 8*3600)
-	}
-	timeStr := msgTime.In(loc).Format("2006-01-02 15:04:05")
+	timeStr := msgTime.In(timex.Location()).Format("2006-01-02 15:04:05")
 
 	dbMsg := &storage.Message{
 		ID:          fmt.Sprintf("%s_%d", groupID, msg.MessageID),

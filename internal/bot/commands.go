@@ -187,28 +187,7 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 			return
 		}
 
-		blocks := format.ParseRichMessageResponse(raw)
-		blocks = append([]format.RichBlock{
-			{
-				Type: format.BlockQuote,
-				Blocks: []format.RichBlock{
-					{Type: format.BlockParagraph, Text: quoteNotice},
-				},
-			},
-		}, blocks...)
-
-		blocks = append(blocks,
-			format.RichBlock{Type: format.BlockDivider},
-			format.RichBlock{
-				Type: format.BlockHeading,
-				Size: 6,
-				Text: map[string]interface{}{
-					"type": "code",
-					"text": format.DisplayModel(b.cfg.AIModel),
-				},
-			},
-		)
-
+		blocks := format.BuildReplyBlocks(raw, quoteNotice, b.cfg.AIModel)
 		_ = b.sendRichMessage(msg.Chat.ID, blocks, raw, msg.MessageID, nil)
 	}()
 }
@@ -310,28 +289,7 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 			return
 		}
 
-		blocks := format.ParseRichMessageResponse(raw)
-		blocks = append([]format.RichBlock{
-			{
-				Type: format.BlockQuote,
-				Blocks: []format.RichBlock{
-					{Type: format.BlockParagraph, Text: fmt.Sprintf("💬 提问：%s", question)},
-				},
-			},
-		}, blocks...)
-
-		blocks = append(blocks,
-			format.RichBlock{Type: format.BlockDivider},
-			format.RichBlock{
-				Type: format.BlockHeading,
-				Size: 6,
-				Text: map[string]interface{}{
-					"type": "code",
-					"text": format.DisplayModel(b.cfg.AIModel),
-				},
-			},
-		)
-
+		blocks := format.BuildReplyBlocks(raw, fmt.Sprintf("💬 提问：%s", question), b.cfg.AIModel)
 		_ = b.sendRichMessage(msg.Chat.ID, blocks, raw, msg.MessageID, nil)
 	}()
 }
