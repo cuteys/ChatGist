@@ -50,17 +50,6 @@ type Admin struct {
 	CreatedAt int64  `json:"createdAt"`
 }
 
-type SummarySegment struct {
-	ID        int64
-	GroupID   string
-	Day       string
-	MsgCount  int
-	StartTime int64
-	EndTime   int64
-	Summary   string
-	CreatedAt int64
-}
-
 type StorageStats struct {
 	TotalBytes      int64              `json:"totalBytes"`
 	PayloadBytes    int64              `json:"payloadBytes"`
@@ -115,26 +104,8 @@ CREATE TABLE IF NOT EXISTS ProcessedUpdates (
 CREATE INDEX IF NOT EXISTS idx_processed_updates_created_at
 	ON ProcessedUpdates(createdAt);
 
-CREATE TABLE IF NOT EXISTS SummaryCheckpoints (
-	groupId TEXT PRIMARY KEY,
-	lastMsgId INTEGER NOT NULL DEFAULT 0,
-	lastTimeStamp INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS SummarySegments (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	groupId TEXT NOT NULL,
-	day TEXT NOT NULL,
-	msgCount INTEGER NOT NULL DEFAULT 0,
-	startTime INTEGER NOT NULL,
-	endTime INTEGER NOT NULL,
-	summary TEXT NOT NULL,
-	createdAt INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_summary_segments_group_day
-	ON SummarySegments(groupId, day);
-CREATE INDEX IF NOT EXISTS idx_summary_segments_group_start
-	ON SummarySegments(groupId, startTime);
+DROP TABLE IF EXISTS SummaryCheckpoints;
+DROP TABLE IF EXISTS SummarySegments;
 `
 
 func New(dbPath string) (*Storage, error) {
@@ -342,173 +313,6 @@ func (s *Storage) GetMessagesBetween(groupID string, startTime, endTime int64) (
 		list = append(list, m)
 	}
 	return list, nil
-}
-
-// CountMessagesSince 统计断点（时间戳+消息ID 元组）之后的消息条数，供冷场巡检判断积压量
-func (s *Storage) CountMessagesSince(groupID string, sinceTS, sinceMsgID int64) (int, error) {
-	s.mux.RLock()
-	defer s.mux.RUnlock()
-
-	var count int
-	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM Messages
-		 WHERE groupId = ? AND (timeStamp > ? OR (timeStamp = ? AND messageId > ?))`,
-		groupID, sinceTS, sinceTS, sinceMsgID,
-	).Scan(&count)
-	return count, err
-}
-
-// GetMessagesSince 拉取断点之后最早的一批消息（正序，供分片总结消费）
-func (s *Storage) GetMessagesSince(groupID string, sinceTS, sinceMsgID int64, limit int) ([]*Message, error) {
-	s.mux.RLock()
-	defer s.mux.RUnlock()
-
-	rows, err := s.db.Query(
-		`SELECT id, groupId, timeStamp, userName, content, messageId, groupName, messageTime
-		 FROM Messages
-		 WHERE groupId = ? AND (timeStamp > ? OR (timeStamp = ? AND messageId > ?))
-		 ORDER BY timeStamp ASC, messageId ASC
-		 LIMIT ?`,
-		groupID, sinceTS, sinceTS, sinceMsgID, limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var list []*Message
-	for rows.Next() {
-		m := &Message{}
-		if err := rows.Scan(&m.ID, &m.GroupID, &m.TimeStamp, &m.UserName, &m.Content, &m.MessageID, &m.GroupName, &m.MessageTime); err != nil {
-			return nil, err
-		}
-		list = append(list, m)
-	}
-	return list, nil
-}
-
-// GetSummaryCheckpoint 读取群组的总结断点，无记录返回 0,0
-func (s *Storage) GetSummaryCheckpoint(groupID string) (int64, int64, error) {
-	s.mux.RLock()
-	defer s.mux.RUnlock()
-
-	var lastMsgID, lastTS int64
-	err := s.db.QueryRow(
-		"SELECT lastMsgId, lastTimeStamp FROM SummaryCheckpoints WHERE groupId = ?",
-		groupID,
-	).Scan(&lastMsgID, &lastTS)
-	if err == sql.ErrNoRows {
-		return 0, 0, nil
-	}
-	return lastMsgID, lastTS, err
-}
-
-// UpdateSummaryCheckpoint 推进群组总结断点，带单调保护防止并发回拨
-func (s *Storage) UpdateSummaryCheckpoint(groupID string, lastMsgID, lastTS int64) error {
-	s.mux.Lock()
-	defer s.mux.Unlock()
-
-	_, err := s.db.Exec(
-		`INSERT INTO SummaryCheckpoints (groupId, lastMsgId, lastTimeStamp)
-		 VALUES (?, ?, ?)
-		 ON CONFLICT(groupId) DO UPDATE SET lastMsgId = excluded.lastMsgId, lastTimeStamp = excluded.lastTimeStamp
-		 WHERE excluded.lastTimeStamp > lastTimeStamp`,
-		groupID, lastMsgID, lastTS,
-	)
-	return err
-}
-
-// SaveSummarySegmentWithCheckpoint 在单事务内保存分段摘要并推进断点，任一失败整体回滚
-func (s *Storage) SaveSummarySegmentWithCheckpoint(seg *SummarySegment, lastMsgID, lastTS int64) error {
-	s.mux.Lock()
-	defer s.mux.Unlock()
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	seg.CreatedAt = time.Now().UnixMilli()
-	res, err := tx.Exec(
-		`INSERT INTO SummarySegments (groupId, day, msgCount, startTime, endTime, summary, createdAt)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		seg.GroupID, seg.Day, seg.MsgCount, seg.StartTime, seg.EndTime, seg.Summary, seg.CreatedAt,
-	)
-	if err != nil {
-		return err
-	}
-	if seg.ID, err = res.LastInsertId(); err != nil {
-		seg.ID = 0
-	}
-
-	if _, err = tx.Exec(
-		`INSERT INTO SummaryCheckpoints (groupId, lastMsgId, lastTimeStamp)
-		 VALUES (?, ?, ?)
-		 ON CONFLICT(groupId) DO UPDATE SET lastMsgId = excluded.lastMsgId, lastTimeStamp = excluded.lastTimeStamp
-		 WHERE excluded.lastTimeStamp > lastTimeStamp
-			OR (excluded.lastTimeStamp = lastTimeStamp AND excluded.lastMsgId > lastMsgId)`,
-		seg.GroupID, lastMsgID, lastTS,
-	); err != nil {
-		return err
-	}
-
-	return tx.Commit()
-}
-
-// DeleteSummarySegmentsByIDs 删除已被日报成功合并消费的分段
-func (s *Storage) DeleteSummarySegmentsByIDs(ids []int64) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	s.mux.Lock()
-	defer s.mux.Unlock()
-
-	placeholders := strings.Repeat("?,", len(ids))
-	placeholders = placeholders[:len(placeholders)-1]
-	args := make([]interface{}, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	_, err := s.db.Exec("DELETE FROM SummarySegments WHERE id IN ("+placeholders+")", args...)
-	return err
-}
-
-// GetSummarySegmentsBetween 拉取与时间窗存在交集的分段摘要（按起始时间正序）
-func (s *Storage) GetSummarySegmentsBetween(groupID string, startTime, endTime int64) ([]*SummarySegment, error) {
-	s.mux.RLock()
-	defer s.mux.RUnlock()
-
-	rows, err := s.db.Query(
-		`SELECT id, groupId, day, msgCount, startTime, endTime, summary, createdAt
-		 FROM SummarySegments
-		 WHERE groupId = ? AND endTime >= ? AND startTime <= ?
-		 ORDER BY startTime ASC`,
-		groupID, startTime, endTime,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var list []*SummarySegment
-	for rows.Next() {
-		seg := &SummarySegment{}
-		if err := rows.Scan(&seg.ID, &seg.GroupID, &seg.Day, &seg.MsgCount, &seg.StartTime, &seg.EndTime, &seg.Summary, &seg.CreatedAt); err != nil {
-			return nil, err
-		}
-		list = append(list, seg)
-	}
-	return list, nil
-}
-
-// PruneSummarySegments 清理更早的分段摘要，防表膨胀
-func (s *Storage) PruneSummarySegments(olderThanMilli int64) error {
-	s.mux.Lock()
-	defer s.mux.Unlock()
-
-	_, err := s.db.Exec("DELETE FROM SummarySegments WHERE startTime < ?", olderThanMilli)
-	return err
 }
 
 func (s *Storage) QueryMessages(groupID, keyword string, limit, offset int) ([]*Message, int, error) {

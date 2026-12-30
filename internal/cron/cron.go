@@ -76,8 +76,6 @@ func (r *Runner) Start(ctx context.Context) {
 			}
 		}
 	}()
-
-	r.startIdlePatrol(ctx)
 }
 
 func (r *Runner) sanitizeSecrets(text string) string {
@@ -195,15 +193,11 @@ func (r *Runner) sendRichMessage(chatID int64, blocks []format.RichBlock, rawMar
 func (r *Runner) executeDailyTasks(ctx context.Context) {
 	log.Println("[Cron] Executing daily scheduled tasks...")
 
-	// 0. 清理两天前的分段摘要，防表膨胀
-	nowMilli := time.Now().UnixMilli()
-	_ = r.storage.PruneSummarySegments(nowMilli - 48*3600*1000)
-
 	// 1. 遍历白名单群组生成昨日总结
+	nowMilli := time.Now().UnixMilli()
+	yesterdayMilli := nowMilli - 24*3600*1000
 	groups, err := r.whitelist.GetWhitelistedGroups()
 	if err == nil && r.cfg.DailySummaryEnabled {
-		yesterdayMilli := nowMilli - 24*3600*1000
-
 		for _, g := range groups {
 			select {
 			case <-ctx.Done():
@@ -263,149 +257,21 @@ func (r *Runner) executeDailyTasks(ctx context.Context) {
 	log.Println("[Cron] Daily scheduled tasks completed.")
 }
 
-// buildDailySummary 汇总冷场增量分段与断点之后的剩余消息，产出日报
+// buildDailySummary 汇总 24h 窗口消息，按片自动分片生成日报
 // 返回空字符串表示该群当日无需总结
 func (r *Runner) buildDailySummary(ctx context.Context, groupID, groupName string, windowStart, windowEnd int64) (string, string, error) {
-	cpMsgID, cpTS, err := r.storage.GetSummaryCheckpoint(groupID)
-	if err != nil {
-		return "", "", err
-	}
-
-	if cpMsgID == 0 {
-		// 无冷场断点：沿用全量 24h 窗口，内部按片自动分片
-		messages, err := r.storage.GetMessagesBetween(groupID, windowStart, windowEnd)
-		if err != nil || len(messages) < 5 {
-			return "", "", nil
-		}
-		quoteNotice := fmt.Sprintf("⏰ 【每日定时总结】昨日群聊重点精炼（共 %d 条）", len(messages))
-		reqCtx, cancel := context.WithTimeout(ctx, 600*time.Second)
-		raw, err := r.ai.SummarizeChatChunked(reqCtx, messages, quoteNotice)
-		cancel()
-		if err != nil {
-			r.notifySuperAdminsError("每日定时总结 (00:00 Cron)", groupID, groupName, ai.CalcDiagnostics(messages).Format(), err)
-			return "", "", err
-		}
-		return raw, quoteNotice, nil
-	}
-
-	segments, err := r.storage.GetSummarySegmentsBetween(groupID, windowStart-24*3600*1000, windowEnd)
-	if err != nil {
-		return "", "", err
-	}
-
-	var remainder []*storage.Message
-	if cpTS >= windowStart {
-		// 断点在窗口内：用（时间戳, 消息ID）元组边界取余量，避免同毫秒消息遗漏
-		remainder, err = r.storage.GetMessagesSince(groupID, cpTS, cpMsgID, 1000000)
-	} else {
-		remainder, err = r.storage.GetMessagesBetween(groupID, windowStart, windowEnd)
-	}
-	if err != nil {
-		return "", "", err
-	}
-
-	totalCovered := 0
-	for _, seg := range segments {
-		totalCovered += seg.MsgCount
-	}
-
-	if len(segments) == 0 && len(remainder) < 5 {
+	messages, err := r.storage.GetMessagesBetween(groupID, windowStart, windowEnd)
+	if err != nil || len(messages) < 5 {
 		return "", "", nil
 	}
 
-	quoteNotice := fmt.Sprintf("⏰ 【每日定时总结】昨日群聊重点精炼（共 %d 条）", totalCovered+len(remainder))
-
-	if len(segments) == 0 {
-		// 无既有分段：剩余消息直接走分片管线，小群退回单请求完整排版
-		reqCtx, cancel := context.WithTimeout(ctx, 600*time.Second)
-		raw, err := r.ai.SummarizeChatChunked(reqCtx, remainder, quoteNotice)
-		cancel()
-		if err != nil {
-			r.notifySuperAdminsError("每日定时总结 (00:00 Cron)", groupID, groupName, ai.CalcDiagnostics(remainder).Format(), err)
-			return "", "", err
-		}
-		r.advanceCheckpointPast(groupID, remainder)
-		return raw, quoteNotice, nil
-	}
-
-	var digests []string
-	var consumedIDs []int64
-	for _, seg := range segments {
-		digests = append(digests, seg.Summary)
-		consumedIDs = append(consumedIDs, seg.ID)
-	}
-
-	if len(remainder) > 0 {
-		// 剩余消息按片出中间摘要，逐片与断点同事务落库，合并失败次日可重试不丢失
-		chunkSize := r.summaryChunkSize()
-		chunkCount := (len(remainder) + chunkSize - 1) / chunkSize
-		reqCtx, cancel := context.WithTimeout(ctx, 180*time.Second*time.Duration(chunkCount)+60*time.Second)
-		var remDigests []string
-		for i := 0; i < len(remainder); i += chunkSize {
-			end := i + chunkSize
-			if end > len(remainder) {
-				end = len(remainder)
-			}
-			part := remainder[i:end]
-
-			// 片间留出间隔，避免连续请求压垮上游网关
-			if i > 0 && r.cfg.SummaryChunkInterval > 0 {
-				select {
-				case <-ctx.Done():
-					cancel()
-					return "", "", ctx.Err()
-				case <-time.After(time.Duration(r.cfg.SummaryChunkInterval) * time.Second):
-				}
-			}
-
-			remDigests, err = r.ai.SummarizeChunksDigests(reqCtx, part, quoteNotice)
-			if err != nil {
-				cancel()
-				r.notifySuperAdminsError("每日定时总结分段 (00:00 Cron)", groupID, groupName, ai.CalcDiagnostics(remainder).Format(), err)
-				return "", "", err
-			}
-
-			lastPart := part[len(part)-1]
-			seg := &storage.SummarySegment{
-				GroupID:   groupID,
-				Day:       beijingDate(part[0].TimeStamp),
-				MsgCount:  len(part),
-				StartTime: part[0].TimeStamp,
-				EndTime:   lastPart.TimeStamp,
-				Summary:   strings.Join(remDigests, "\n\n---\n\n"),
-			}
-			if err := r.storage.SaveSummarySegmentWithCheckpoint(seg, lastPart.MessageID, lastPart.TimeStamp); err != nil {
-				cancel()
-				log.Printf("[Cron] Failed to save remainder segment for %s: %v", groupName, err)
-				return "", "", err
-			}
-			digests = append(digests, seg.Summary)
-			consumedIDs = append(consumedIDs, seg.ID)
-		}
-		cancel()
-	}
-
-	reqCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
-	raw, err := r.ai.SummarizeDigests(reqCtx, quoteNotice, digests)
+	quoteNotice := fmt.Sprintf("⏰ 【每日定时总结】昨日群聊重点精炼（共 %d 条）", len(messages))
+	reqCtx, cancel := context.WithTimeout(ctx, 600*time.Second)
+	raw, err := r.ai.SummarizeChatChunked(reqCtx, messages, quoteNotice)
 	cancel()
 	if err != nil {
-		r.notifySuperAdminsError("每日定时总结合并 (00:00 Cron)", groupID, groupName, "", err)
+		r.notifySuperAdminsError("每日定时总结 (00:00 Cron)", groupID, groupName, ai.CalcDiagnostics(messages).Format(), err)
 		return "", "", err
 	}
-
-	// 日报合并成功后才消费分段；失败时分段保留，次日窗口仍可重试
-	if err := r.storage.DeleteSummarySegmentsByIDs(consumedIDs); err != nil {
-		log.Printf("[Cron] Failed to prune consumed segments for %s: %v", groupID, err)
-	}
 	return raw, quoteNotice, nil
-}
-
-func (r *Runner) advanceCheckpointPast(groupID string, messages []*storage.Message) {
-	if len(messages) == 0 {
-		return
-	}
-	last := messages[len(messages)-1]
-	if err := r.storage.UpdateSummaryCheckpoint(groupID, last.MessageID, last.TimeStamp); err != nil {
-		log.Printf("[Cron] Failed to advance checkpoint for %s: %v", groupID, err)
-	}
 }
