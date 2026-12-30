@@ -201,7 +201,7 @@ func (r *Runner) executeDailyTasks(ctx context.Context) {
 
 	// 1. 遍历白名单群组生成昨日总结
 	groups, err := r.whitelist.GetWhitelistedGroups()
-	if err == nil {
+	if err == nil && r.cfg.DailySummaryEnabled {
 		yesterdayMilli := nowMilli - 24*3600*1000
 
 		for _, g := range groups {
@@ -250,6 +250,10 @@ func (r *Runner) executeDailyTasks(ctx context.Context) {
 			_ = r.sendRichMessage(chatID, blocks, raw)
 			time.Sleep(2 * time.Second) // 群组间发送间隔避让 Telegram API 限速
 		}
+	}
+
+	if err == nil && !r.cfg.DailySummaryEnabled {
+		log.Println("[Cron] Daily summary is disabled by config (SUMMARY_DAILY_ENABLED), skipping summary generation.")
 	}
 
 	// 2. 存储容量与过期配额记录清理

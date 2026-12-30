@@ -28,7 +28,7 @@ type Config struct {
 	SummaryChunkInterval   int
 	SummaryIdleMinutes     int
 	SummaryIdleMinMessages int
-	IdlePatrolEnabled      bool
+	DailySummaryEnabled    bool
 	SystemPromptSummaryChunk string
 	DBPath                 string
 	Mode                   string // 运行模式：polling 或 webhook
@@ -101,7 +101,7 @@ func Load() *Config {
 		SummaryChunkInterval:   getEnvInt("SUMMARY_CHUNK_INTERVAL", 5),
 		SummaryIdleMinutes:     getEnvInt("SUMMARY_IDLE_MINUTES", 30),
 		SummaryIdleMinMessages: getEnvInt("SUMMARY_IDLE_MIN_MESSAGES", 200),
-		IdlePatrolEnabled:      getEnvBool("SUMMARY_IDLE_PATROL", true),
+		DailySummaryEnabled:    getEnvBool("SUMMARY_DAILY_ENABLED", true),
 		SystemPromptSummaryChunk: getEnv("SYSTEM_PROMPT_SUMMARY_CHUNK", ""),
 		DBPath:                 getEnv("DB_PATH", "/app/data/sqlite.db"),
 		Mode:                   strings.ToLower(getEnv("MODE", "polling")),
