@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cuteys/ChatGist/internal/ai"
+	"github.com/cuteys/ChatGist/internal/alert"
 	"github.com/cuteys/ChatGist/internal/config"
 	"github.com/cuteys/ChatGist/internal/format"
 	"github.com/cuteys/ChatGist/internal/quota"
@@ -78,56 +79,14 @@ func (r *Runner) Start(ctx context.Context) {
 	}()
 }
 
-func (r *Runner) sanitizeSecrets(text string) string {
-	res := text
-	if r.cfg.AIAPIKey != "" {
-		res = strings.ReplaceAll(res, r.cfg.AIAPIKey, "[REDACTED]")
-	}
-	if r.cfg.AIBaseURL != "" {
-		res = strings.ReplaceAll(res, r.cfg.AIBaseURL, "[REDACTED]")
-	}
-	if r.cfg.TelegramBotToken != "" {
-		res = strings.ReplaceAll(res, r.cfg.TelegramBotToken, "[REDACTED]")
-	}
-	return res
-}
-
 func (r *Runner) notifySuperAdminsError(scene, groupID, groupName, diagnostics string, err error) {
-	if len(r.cfg.AdminUserIDs) == 0 || err == nil {
-		return
-	}
-
-	sanitizedErr := r.sanitizeSecrets(err.Error())
-	runes := []rune(sanitizedErr)
-	if len(runes) > 1500 {
-		sanitizedErr = string(runes[:1500]) + "...[TRUNCATED]"
-	}
-
-	loc := time.FixedZone("CST", 8*3600)
-	timeStr := time.Now().In(loc).Format("2006-01-02 15:04:05")
-
-	diagLine := ""
-	if diagnostics != "" {
-		diagLine = fmt.Sprintf("• 请求负载: %s\n", diagnostics)
-	}
-
-	text := fmt.Sprintf("🚨 【ChatGist 系统异常告警】\n• 触发场景: %s\n• 发生群组: %s (ID: %s)\n%s• 发生时间: %s (北京时间)\n\n📋 错误信息与堆栈:\n```\n%s\n```",
-		scene, groupName, groupID, diagLine, timeStr, sanitizedErr)
-
-	for _, adminIDStr := range r.cfg.AdminUserIDs {
-		adminIDStr = strings.TrimSpace(adminIDStr)
-		if adminIDStr == "" {
-			continue
-		}
-		adminID, parseErr := strconv.ParseInt(adminIDStr, 10, 64)
-		if parseErr != nil {
-			continue
-		}
-		_, sendErr := r.tg.SendMessage(adminID, text, "Markdown", 0, nil)
-		if sendErr != nil {
-			_, _ = r.tg.SendMessage(adminID, text, "", 0, nil)
-		}
-	}
+	alert.Notify(r.cfg, r.tg, alert.Details{
+		Scene:       scene,
+		GroupID:     groupID,
+		GroupTitle:  groupName,
+		Error:       err,
+		Diagnostics: diagnostics,
+	})
 }
 
 // displayModel 展示用模型名，隐藏路由前缀只留模型本体
@@ -251,7 +210,9 @@ func (r *Runner) executeDailyTasks(ctx context.Context) {
 	}
 
 	// 2. 存储容量与过期配额记录清理
-	_, _, _ = r.storage.CleanupOldMessagesAndImages(r.cfg.LimitGroupMessages, r.cfg.LimitGroupImages)
+	if _, _, err := r.storage.CleanupOldMessagesAndImages(r.cfg.LimitGroupMessages, r.cfg.LimitGroupImages); err != nil {
+		log.Printf("[Cron] Failed to clean up old messages: %v", err)
+	}
 	_ = r.quota.CleanOldQuotaRecords()
 
 	log.Println("[Cron] Daily scheduled tasks completed.")
@@ -261,7 +222,10 @@ func (r *Runner) executeDailyTasks(ctx context.Context) {
 // 返回空字符串表示该群当日无需总结
 func (r *Runner) buildDailySummary(ctx context.Context, groupID, groupName string, windowStart, windowEnd int64) (string, string, error) {
 	messages, err := r.storage.GetMessagesBetween(groupID, windowStart, windowEnd)
-	if err != nil || len(messages) < 5 {
+	if err != nil {
+		return "", "", err
+	}
+	if len(messages) < 5 {
 		return "", "", nil
 	}
 

@@ -45,3 +45,16 @@ func TestParseRichInlineMathAndPrices(t *testing.T) {
 		t.Fatalf("expected both mathematical_expression and details blocks, got: %s", bStr)
 	}
 }
+
+func TestParseParagraphStopsAtDivider(t *testing.T) {
+	md := "结论段落\n━━━━━━━━\n第二段落"
+	blocks := ParseRichMessageResponse(md)
+	if len(blocks) != 3 {
+		raw, _ := json.Marshal(blocks)
+		t.Fatalf("expected 3 blocks, got %d: %s", len(blocks), raw)
+	}
+	if blocks[0].Type != BlockParagraph || blocks[1].Type != BlockDivider || blocks[2].Type != BlockParagraph {
+		raw, _ := json.Marshal(blocks)
+		t.Fatalf("expected paragraph divider paragraph, got: %s", raw)
+	}
+}

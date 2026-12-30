@@ -382,9 +382,12 @@ func (s *Storage) CleanupOldMessagesAndImages(textLimit, imageLimit int) (int64,
 		)
 	`
 	resText, err := s.db.Exec(cleanTextSQL, textLimit)
-	var textCleaned int64
-	if err == nil {
-		textCleaned, _ = resText.RowsAffected()
+	if err != nil {
+		return 0, 0, err
+	}
+	textCleaned, err := resText.RowsAffected()
+	if err != nil {
+		return 0, 0, err
 	}
 
 	cleanImgSQL := `
@@ -400,9 +403,12 @@ func (s *Storage) CleanupOldMessagesAndImages(textLimit, imageLimit int) (int64,
 		)
 	`
 	resImg, err := s.db.Exec(cleanImgSQL, imageLimit)
-	var imgCleaned int64
-	if err == nil {
-		imgCleaned, _ = resImg.RowsAffected()
+	if err != nil {
+		return textCleaned, 0, err
+	}
+	imgCleaned, err := resImg.RowsAffected()
+	if err != nil {
+		return textCleaned, 0, err
 	}
 
 	return textCleaned, imgCleaned, nil

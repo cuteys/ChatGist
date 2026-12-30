@@ -1,112 +1,23 @@
 package bot
 
 import (
-	"fmt"
 	"log"
 	"strconv"
-	"strings"
-	"time"
 
+	"github.com/cuteys/ChatGist/internal/alert"
 	"github.com/cuteys/ChatGist/internal/format"
 	"github.com/cuteys/ChatGist/internal/telegram"
 )
 
-type AdminAlertDetails struct {
-	Scene       string
-	GroupID     string
-	GroupTitle  string
-	UserID      string
-	UserName    string
-	MessageID   int64
-	Error       error
-	Payload     string
-	Diagnostics string
-}
+type AdminAlertDetails = alert.Details
 
 func (b *Bot) sanitizeSecrets(text string) string {
-	res := text
-	if b.cfg.AIAPIKey != "" {
-		res = strings.ReplaceAll(res, b.cfg.AIAPIKey, "[REDACTED]")
-	}
-	if b.cfg.AIBaseURL != "" {
-		res = strings.ReplaceAll(res, b.cfg.AIBaseURL, "[REDACTED]")
-	}
-	if b.cfg.TelegramBotToken != "" {
-		res = strings.ReplaceAll(res, b.cfg.TelegramBotToken, "[REDACTED]")
-	}
-	return res
+	return alert.Sanitize(b.cfg, text)
 }
 
 // notifySuperAdminsError 将脱敏后的系统异常仅推送到超级管理员的私信窗口
 func (b *Bot) notifySuperAdminsError(details AdminAlertDetails) {
-	if len(b.cfg.AdminUserIDs) == 0 || details.Error == nil {
-		return
-	}
-
-	errStr := details.Error.Error()
-	sanitizedErr := b.sanitizeSecrets(errStr)
-	runes := []rune(sanitizedErr)
-	if len(runes) > 1500 {
-		sanitizedErr = string(runes[:1500]) + "...[TRUNCATED]"
-	}
-
-	loc := time.FixedZone("CST", 8*3600)
-	timeStr := time.Now().In(loc).Format("2006-01-02 15:04:05")
-
-	var directLink string
-	if details.GroupID != "" && details.MessageID > 0 {
-		directLink = telegram.GetMessageLink(details.GroupID, details.MessageID)
-	}
-
-	var sb strings.Builder
-	sb.WriteString("🚨 【ChatGist 系统异常告警】\n")
-	sb.WriteString(fmt.Sprintf("• 触发场景: %s\n", details.Scene))
-	if details.GroupTitle != "" {
-		sb.WriteString(fmt.Sprintf("• 发生群组: %s (ID: %s)\n", details.GroupTitle, details.GroupID))
-	} else if details.GroupID != "" {
-		sb.WriteString(fmt.Sprintf("• 发生群组: ID %s\n", details.GroupID))
-	}
-	if details.UserName != "" {
-		sb.WriteString(fmt.Sprintf("• 触发用户: %s (ID: %s)\n", details.UserName, details.UserID))
-	} else if details.UserID != "" {
-		sb.WriteString(fmt.Sprintf("• 触发用户: ID %s\n", details.UserID))
-	}
-	if directLink != "" {
-		sb.WriteString(fmt.Sprintf("• 目标对话: %s\n", directLink))
-	}
-	if details.Payload != "" {
-		sanitizedPayload := b.sanitizeSecrets(details.Payload)
-		pRunes := []rune(sanitizedPayload)
-		if len(pRunes) > 300 {
-			sanitizedPayload = string(pRunes[:300]) + "..."
-		}
-		sb.WriteString(fmt.Sprintf("• 请求内容: %s\n", sanitizedPayload))
-	}
-	if details.Diagnostics != "" {
-		sb.WriteString(fmt.Sprintf("• 请求负载: %s\n", details.Diagnostics))
-	}
-	sb.WriteString(fmt.Sprintf("• 发生时间: %s (北京时间)\n\n", timeStr))
-	sb.WriteString("📋 错误信息与堆栈:\n```\n")
-	sb.WriteString(sanitizedErr)
-	sb.WriteString("\n```")
-
-	alertText := sb.String()
-
-	for _, adminIDStr := range b.cfg.AdminUserIDs {
-		adminIDStr = strings.TrimSpace(adminIDStr)
-		if adminIDStr == "" {
-			continue
-		}
-		adminID, err := strconv.ParseInt(adminIDStr, 10, 64)
-		if err != nil {
-			continue
-		}
-		_, sendErr := b.tg.SendMessage(adminID, alertText, "Markdown", 0, nil)
-		if sendErr != nil {
-			// 若 Markdown 解析失败则降级为纯文本发送
-			_, _ = b.tg.SendMessage(adminID, alertText, "", 0, nil)
-		}
-	}
+	alert.Notify(b.cfg, b.tg, details)
 }
 
 // sendRichMessage 实现与原版 Worker 完全一致的四级降级富文本发送

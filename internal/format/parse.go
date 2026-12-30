@@ -462,6 +462,12 @@ func tryParseBlockMath(lines []string, startIdx int) (RichBlock, int, bool) {
 	return RichBlock{}, startIdx, false
 }
 
+// isDividerLine 识别分隔线前缀，块识别与段落终止共用同一份清单
+func isDividerLine(tLine string) bool {
+	return strings.HasPrefix(tLine, "---") || strings.HasPrefix(tLine, "===") ||
+		strings.HasPrefix(tLine, "━━━━━━━━")
+}
+
 func parseMarkdownSectionBlocks(content string) []RichBlock {
 	trimmed := strings.TrimSpace(content)
 	if trimmed == "" {
@@ -501,7 +507,7 @@ func parseMarkdownSectionBlocks(content string) []RichBlock {
 		}
 
 		// 2. 分割线 (Divider)
-		if strings.HasPrefix(tLine, "---") || strings.HasPrefix(tLine, "===") || strings.HasPrefix(tLine, "━━━━━━━━") {
+		if isDividerLine(tLine) {
 			blocks = append(blocks, RichBlock{Type: BlockDivider})
 			i++
 			continue
@@ -630,8 +636,7 @@ func parseMarkdownSectionBlocks(content string) []RichBlock {
 		var paraLines []string
 		for i < len(lines) {
 			cur := strings.TrimSpace(lines[i])
-			if cur == "" || headingRegex.MatchString(cur) ||
-				strings.HasPrefix(cur, "---") || strings.HasPrefix(cur, "===") ||
+			if cur == "" || headingRegex.MatchString(cur) || isDividerLine(cur) ||
 				strings.HasPrefix(cur, ">") ||
 				(strings.HasPrefix(cur, "|") && strings.Contains(cur[1:], "|")) ||
 				checkboxRegex.MatchString(cur) || bulletRegex.MatchString(cur) {

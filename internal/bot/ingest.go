@@ -2,6 +2,7 @@ package bot
 
 import (
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -112,6 +113,8 @@ func (b *Bot) handleIngest(msg *telegram.Message) {
 
 	// 抽样触发过期消息与旧图片清理
 	if msg.MessageID%100 == 0 {
-		_, _, _ = b.storage.CleanupOldMessagesAndImages(b.cfg.LimitGroupMessages, b.cfg.LimitGroupImages)
+		if _, _, err := b.storage.CleanupOldMessagesAndImages(b.cfg.LimitGroupMessages, b.cfg.LimitGroupImages); err != nil {
+			log.Printf("[Bot] Failed to clean up old messages: %v", err)
+		}
 	}
 }
