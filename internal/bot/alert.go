@@ -11,10 +11,6 @@ import (
 
 type AdminAlertDetails = alert.Details
 
-func (b *Bot) sanitizeSecrets(text string) string {
-	return alert.Sanitize(b.cfg, text)
-}
-
 // notifySuperAdminsError 将脱敏后的系统异常仅推送到超级管理员的私信窗口
 func (b *Bot) notifySuperAdminsError(details AdminAlertDetails) {
 	alert.Notify(b.cfg, b.tg, details)

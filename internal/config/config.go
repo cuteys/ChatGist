@@ -32,7 +32,6 @@ type Config struct {
 	DBPath                   string
 	Mode                     string // 运行模式：polling 或 webhook
 	Port                     string
-	WebhookURL               string
 	CronEnabled              bool
 	CronHourBeijing          int
 }
@@ -114,7 +113,6 @@ func Load() *Config {
 		DBPath:                   getEnv("DB_PATH", "/app/data/sqlite.db"),
 		Mode:                     strings.ToLower(getEnv("MODE", "polling")),
 		Port:                     getEnv("PORT", "8080"),
-		WebhookURL:               getEnv("WEBHOOK_URL", ""),
 		CronEnabled:              getEnvBool("CRON_ENABLED", true),
 		CronHourBeijing:          getEnvInt("CRON_HOUR_BEIJING", 0),
 	}

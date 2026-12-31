@@ -462,9 +462,3 @@ func (s *Storage) databaseFileBytes() int64 {
 	_ = s.db.QueryRow("PRAGMA page_size").Scan(&pageSize)
 	return pageCount * pageSize
 }
-
-func (s *Storage) Ping() (time.Duration, error) {
-	start := time.Now()
-	err := s.db.Ping()
-	return time.Since(start), err
-}
