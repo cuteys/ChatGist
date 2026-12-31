@@ -4,6 +4,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -147,5 +148,77 @@ POST /botfixture/sendMessage {"chat_id":-10042,"reply_parameters":{"message_id":
 				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestQueryPagination(t *testing.T) {
+	synctest.Test(t, testQueryPagination)
+}
+
+func testQueryPagination(t *testing.T) {
+	var recorder replyRecorder
+	prev := http.DefaultTransport
+	http.DefaultTransport = &recorder
+	defer func() { http.DefaultTransport = prev }()
+
+	s, err := storage.New(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cfg := &config.Config{LimitQuery: 2}
+	wl := whitelist.New(cfg, s)
+	if err := wl.AddGroup("-10042", "test", "42"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 7 {
+		id := strconv.Itoa(i)
+		if err := s.SaveMessage(&storage.Message{ID: id, GroupID: "-10042", TimeStamp: int64(i), Content: "a:b:" + id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := New(cfg, s, wl, quota.New(cfg, s, wl), nil, telegram.New("fixture"))
+	msg := &telegram.Message{Chat: &telegram.Chat{ID: -10042, Type: "group"}, MessageID: 99, From: &telegram.User{ID: 7}, Text: "/query a:b:"}
+	b.handleQuery(msg)
+	if got := recorder.requests; len(got) != 1 || !strings.HasPrefix(got[0], "POST /botfixture/sendRichMessage ") ||
+		strings.Count(got[0], `"text":"a:b:`) != 6 {
+		t.Fatalf("first page: %v", recorder.requests)
+	}
+	for _, tc := range []struct {
+		data, page, callback string
+		rows                 int
+	}{
+		{"qp:2:a:b:", "【2】", "qp:1:a:b:", 1},
+		{"qp:99:a:b:", "【2】", "qp:1:a:b:", 0},
+		{"qp:bad:", "【1】", "qp:2:", 6},
+		{"qp:1:none", "", "", 0},
+		{"qp:1", "", "", 0},
+	} {
+		recorder.requests = nil
+		b.handleCallbackQuery(&telegram.CallbackQuery{ID: "q", Data: tc.data, Message: msg, From: msg.From})
+		got := recorder.requests
+		if len(got) == 0 || got[0] != `POST /botfixture/answerCallbackQuery {"callback_query_id":"q"}` {
+			t.Fatalf("%s: missing acknowledgement: %v", tc.data, got)
+		}
+		if tc.page == "" {
+			if len(got) != 1 {
+				t.Errorf("%s: unexpected edit: %v", tc.data, got)
+			}
+			continue
+		}
+		if len(got) != 2 || !strings.HasPrefix(got[1], `POST /botfixture/editRichMessage {"chat_id":"-10042","message_id":99,`) ||
+			!strings.Contains(got[1], tc.page) || !strings.Contains(got[1], `"callback_data":"`+tc.callback+`"`) ||
+			strings.Count(got[1], `"text":"a:b:`) != tc.rows {
+			t.Errorf("%s: unexpected page: %v", tc.data, got)
+		}
+	}
+	if n, err := s.GetUsageCount("7", b.quota.GetTodayDateString(), "query"); err != nil || n != 1 {
+		t.Fatalf("query quota: %d, %v", n, err)
+	}
+	recorder.requests = nil
+	msg.Text = "/query none"
+	b.handleQuery(msg)
+	if got := recorder.requests; len(got) != 1 || !strings.Contains(got[0], "未检索到包含关键词「none」的群聊记录。") {
+		t.Errorf("empty query result: %v", got)
 	}
 }

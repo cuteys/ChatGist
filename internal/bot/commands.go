@@ -298,6 +298,16 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 	}()
 }
 
+const queryPageSize = 6
+
+func queryView(keyword string, totalCount int, results []*storage.Message, page int) ([]format.RichBlock, *telegram.InlineKeyboardMarkup) {
+	totalPages := int(math.Ceil(float64(totalCount) / float64(queryPageSize)))
+	// 越界时只调整显示页码，保留原偏移量查出的结果。
+	page = max(1, min(page, totalPages))
+	blocks := format.BuildQueryRichBlocks(keyword, totalCount, results, page, queryPageSize)
+	return blocks, telegram.GenerateQueryPaginationKeyboard(keyword, page, totalPages)
+}
+
 func (b *Bot) handleQuery(msg *telegram.Message) {
 	groupID, userID, ok := b.groupCommandIDs(msg)
 	if !ok {
@@ -317,18 +327,13 @@ func (b *Bot) handleQuery(msg *telegram.Message) {
 		return
 	}
 
-	const pageSize = 6
-	page := 1
-	results, totalCount, err := b.storage.QueryMessages(groupID, keyword, pageSize, 0)
+	results, totalCount, err := b.storage.QueryMessages(groupID, keyword, queryPageSize, 0)
 	if err != nil || totalCount == 0 {
 		b.reply(msg, fmt.Sprintf("🔍 未检索到包含关键词「%s」的群聊记录。", html.EscapeString(keyword)), "")
 		return
 	}
 
-	totalPages := int(math.Ceil(float64(totalCount) / float64(pageSize)))
-	blocks := format.BuildQueryRichBlocks(keyword, totalCount, results, page, pageSize)
-	markup := telegram.GenerateQueryPaginationKeyboard(keyword, page, totalPages)
-
+	blocks, markup := queryView(keyword, totalCount, results, 1)
 	_ = b.sendRichMessage(msg.Chat.ID, blocks, "", msg.MessageID, markup)
 }
 

@@ -18,48 +18,39 @@ type Sender interface {
 func SendRich(tg Sender, chatID int64, blocks []format.RichBlock, rawMarkdown string, replyToMessageID int64, markup *telegram.InlineKeyboardMarkup) error {
 	chatIDStr := strconv.FormatInt(chatID, 10)
 
-	// 1. 原生 AST blocks 模式
-	astReq := telegram.SendRichMessagePayload{
-		ChatID: chatIDStr,
-		RichMessage: &telegram.RichMessageContent{
-			Blocks: blocks,
-		},
-		ReplyMarkup: markup,
-	}
-	if replyToMessageID > 0 {
-		astReq.ReplyParameters = &telegram.ReplyParameters{MessageID: replyToMessageID}
-	}
-	if err := tg.SendRichMessageRaw(astReq); err == nil {
-		return nil
-	}
-
-	// 2. 原生 Markdown 模式
-	if rawMarkdown != "" {
-		mdReq := telegram.SendRichMessagePayload{
-			ChatID: chatIDStr,
-			RichMessage: &telegram.RichMessageContent{
-				Markdown: rawMarkdown,
-			},
+	sendNative := func(content telegram.RichMessageContent) error {
+		req := telegram.SendRichMessagePayload{
+			ChatID:      chatIDStr,
+			RichMessage: &content,
 			ReplyMarkup: markup,
 		}
 		if replyToMessageID > 0 {
-			mdReq.ReplyParameters = &telegram.ReplyParameters{MessageID: replyToMessageID}
+			req.ReplyParameters = &telegram.ReplyParameters{MessageID: replyToMessageID}
 		}
-		if err := tg.SendRichMessageRaw(mdReq); err == nil {
+		return tg.SendRichMessageRaw(req)
+	}
+	if err := sendNative(telegram.RichMessageContent{Blocks: blocks}); err == nil {
+		return nil
+	}
+	if rawMarkdown != "" {
+		if err := sendNative(telegram.RichMessageContent{Markdown: rawMarkdown}); err == nil {
 			return nil
 		}
 	}
 
-	// 3. HTML 降级模式，展开抽屉为 blockquote expandable 并按 4000 字节切片
+	chunkMarkup := func(index, count int) *telegram.InlineKeyboardMarkup {
+		if index == count-1 {
+			return markup
+		}
+		return nil
+	}
+
+	// HTML 任一片失败后从头发送纯文本。
 	htmlText := format.RichBlocksToHTML(blocks)
 	chunks := telegram.SplitMessage(htmlText, 4000)
 	htmlOk := true
 	for idx, chunk := range chunks {
-		var chunkMarkup *telegram.InlineKeyboardMarkup
-		if idx == len(chunks)-1 {
-			chunkMarkup = markup
-		}
-		if _, err := tg.SendMessage(chatID, chunk, "HTML", replyToMessageID, chunkMarkup); err != nil {
+		if _, err := tg.SendMessage(chatID, chunk, "HTML", replyToMessageID, chunkMarkup(idx, len(chunks))); err != nil {
 			htmlOk = false
 			log.Printf("[Delivery] HTML sendMessage failed, falling back to plain text: %v", err)
 			break
@@ -69,15 +60,11 @@ func SendRich(tg Sender, chatID int64, blocks []format.RichBlock, rawMarkdown st
 		return nil
 	}
 
-	// 4. 纯文本兜底
+	// 纯文本单片失败也继续发送后续片段。
 	plainText := format.RichBlocksToPlainText(blocks)
 	plainChunks := telegram.SplitMessage(plainText, 4000)
 	for idx, chunk := range plainChunks {
-		var chunkMarkup *telegram.InlineKeyboardMarkup
-		if idx == len(plainChunks)-1 {
-			chunkMarkup = markup
-		}
-		_, _ = tg.SendMessage(chatID, chunk, "", replyToMessageID, chunkMarkup)
+		_, _ = tg.SendMessage(chatID, chunk, "", replyToMessageID, chunkMarkup(idx, len(plainChunks)))
 	}
 	return nil
 }

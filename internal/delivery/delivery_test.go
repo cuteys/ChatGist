@@ -1,7 +1,10 @@
 package delivery
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cuteys/ChatGist/internal/format"
@@ -16,15 +19,15 @@ type sentMessage struct {
 }
 
 type fakeSender struct {
-	richCalls []telegram.SendRichMessagePayload
-	richFail  bool
-	messages  []sentMessage
-	msgFail   bool
+	richCalls    []telegram.SendRichMessagePayload
+	richFailures int
+	messages     []sentMessage
+	msgFailFrom  int
 }
 
 func (f *fakeSender) SendRichMessageRaw(payload telegram.SendRichMessagePayload) error {
 	f.richCalls = append(f.richCalls, payload)
-	if f.richFail {
+	if len(f.richCalls) <= f.richFailures {
 		return errors.New("rich failed")
 	}
 	return nil
@@ -32,7 +35,7 @@ func (f *fakeSender) SendRichMessageRaw(payload telegram.SendRichMessagePayload)
 
 func (f *fakeSender) SendMessage(chatID int64, text string, parseMode string, replyToMessageID int64, markup *telegram.InlineKeyboardMarkup) (*telegram.Message, error) {
 	f.messages = append(f.messages, sentMessage{text: text, parseMode: parseMode, replyTo: replyToMessageID, markup: markup})
-	if f.msgFail {
+	if f.msgFailFrom > 0 && len(f.messages) >= f.msgFailFrom {
 		return nil, errors.New("send failed")
 	}
 	return &telegram.Message{}, nil
@@ -59,54 +62,76 @@ func TestSendRichPrefersAST(t *testing.T) {
 }
 
 func TestSendRichFallsBackToMarkdown(t *testing.T) {
-	sender := &fakeSender{richFail: true}
-	if err := SendRich(sender, 123, sampleBlocks(), "raw markdown", 0, nil); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(sender.richCalls) != 2 {
-		t.Fatalf("expected AST then markdown call, got %d", len(sender.richCalls))
-	}
-	if sender.richCalls[1].RichMessage.Markdown != "raw markdown" {
-		t.Errorf("markdown payload mismatch: %+v", sender.richCalls[1].RichMessage)
+	markup := &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{}}
+	for _, tc := range []struct {
+		blocks []format.RichBlock
+		reply  int64
+		markup *telegram.InlineKeyboardMarkup
+		want   string
+	}{
+		{sampleBlocks(), 9, markup, `[{"chat_id":"-42","rich_message":{"blocks":[{"type":"paragraph","text":"hello"}]},"reply_parameters":{"message_id":9},"reply_markup":{"inline_keyboard":[]}},{"chat_id":"-42","rich_message":{"markdown":"raw *md*"},"reply_parameters":{"message_id":9},"reply_markup":{"inline_keyboard":[]}}]`},
+		{nil, 0, nil, `[{"chat_id":"-42","rich_message":{"blocks":null}},{"chat_id":"-42","rich_message":{"markdown":"raw *md*"}}]`},
+		{[]format.RichBlock{}, -1, nil, `[{"chat_id":"-42","rich_message":{"blocks":[]}},{"chat_id":"-42","rich_message":{"markdown":"raw *md*"}}]`},
+	} {
+		sender := &fakeSender{richFailures: 1}
+		if err := SendRich(sender, -42, tc.blocks, "raw *md*", tc.reply, tc.markup); err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(sender.richCalls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != tc.want || len(sender.messages) != 0 {
+			t.Errorf("reply %d: rich=%s messages=%v", tc.reply, got, sender.messages)
+		}
 	}
 }
 
-func TestSendRichFallsBackToHTMLChunks(t *testing.T) {
-	sender := &fakeSender{richFail: true}
+func TestSendRichSingleHTMLChunkKeepsMarkup(t *testing.T) {
+	sender := &fakeSender{richFailures: 1}
 	markup := &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{{{Text: "op", CallbackData: "x"}}}}
 	if err := SendRich(sender, 123, sampleBlocks(), "", 77, markup); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	if len(sender.messages) == 0 {
-		t.Fatal("expected HTML fallback messages")
-	}
-	for i, msg := range sender.messages {
-		if msg.parseMode != "HTML" || msg.replyTo != 77 {
-			t.Errorf("chunk %d: parseMode=%q replyTo=%d", i, msg.parseMode, msg.replyTo)
-		}
-		last := i == len(sender.messages)-1
-		if last && msg.markup != markup {
-			t.Errorf("last chunk should carry markup")
-		}
-		if !last && msg.markup != nil {
-			t.Errorf("chunk %d should not carry markup", i)
-		}
+	want := []sentMessage{{"hello", "HTML", 77, markup}}
+	if len(sender.richCalls) != 1 || !slices.Equal(sender.messages, want) {
+		t.Errorf("rich calls=%d, messages=%+v, want one rich call then %+v", len(sender.richCalls), sender.messages, want)
 	}
 }
 
-func TestSendRichFallsBackToPlainText(t *testing.T) {
-	sender := &fakeSender{richFail: true, msgFail: true}
+func TestSendRichSinglePlainTextFallback(t *testing.T) {
+	sender := &fakeSender{richFailures: 1, msgFailFrom: 1}
 	if err := SendRich(sender, 123, sampleBlocks(), "", 0, nil); err != nil {
 		t.Fatalf("plain fallback should not return error: %v", err)
 	}
-	if len(sender.messages) < 2 {
-		t.Fatalf("expected HTML attempt then plain fallback, got %d messages", len(sender.messages))
+	want := []sentMessage{{"hello", "HTML", 0, nil}, {"hello", "", 0, nil}}
+	if len(sender.richCalls) != 1 || !slices.Equal(sender.messages, want) {
+		t.Errorf("rich calls=%d, messages=%+v, want one rich call then %+v", len(sender.richCalls), sender.messages, want)
 	}
-	last := sender.messages[len(sender.messages)-1]
-	if last.parseMode != "" {
-		t.Errorf("plain fallback parseMode=%q want empty", last.parseMode)
-	}
-	if last.text == "" {
-		t.Errorf("plain fallback text empty")
+}
+
+func TestSendRichChunks(t *testing.T) {
+	first, second := strings.Repeat("甲a", 1000), strings.Repeat("b", 4000)
+	blocks := []format.RichBlock{{Type: format.BlockParagraph, Text: first + second + "<&"}}
+	markup := &telegram.InlineKeyboardMarkup{}
+	for _, tc := range []struct {
+		raw                 string
+		richCalls, failFrom int
+		want                []sentMessage
+	}{
+		{"", 1, 0, []sentMessage{{first, "HTML", 77, nil}, {second, "HTML", 77, nil}, {"&lt;&amp;", "HTML", 77, markup}}},
+		{"", 1, 1, []sentMessage{{first, "HTML", 77, nil}, {first, "", 77, nil}, {second, "", 77, nil}, {"<&", "", 77, markup}}},
+		{"raw", 2, 2, []sentMessage{
+			{first, "HTML", 77, nil}, {second, "HTML", 77, nil},
+			{first, "", 77, nil}, {second, "", 77, nil}, {"<&", "", 77, markup},
+		}},
+	} {
+		sender := &fakeSender{richFailures: 2, msgFailFrom: tc.failFrom}
+		if err := SendRich(sender, 123, blocks, tc.raw, 77, markup); err != nil {
+			t.Fatal(err)
+		}
+		if len(sender.richCalls) != tc.richCalls || !slices.Equal(sender.messages, tc.want) {
+			t.Errorf("failFrom=%d: rich calls=%d, unexpected sequence of %d messages", tc.failFrom, len(sender.richCalls), len(sender.messages))
+		}
 	}
 }
