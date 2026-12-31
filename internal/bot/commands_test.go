@@ -1,10 +1,19 @@
 package bot
 
 import (
+	"io"
 	"math"
+	"net/http"
+	"strings"
 	"testing"
+	"testing/synctest"
+
+	"github.com/cuteys/ChatGist/internal/config"
+	"github.com/cuteys/ChatGist/internal/quota"
+	"github.com/cuteys/ChatGist/internal/storage"
 
 	"github.com/cuteys/ChatGist/internal/telegram"
+	"github.com/cuteys/ChatGist/internal/whitelist"
 )
 
 func TestCommandArg(t *testing.T) {
@@ -74,5 +83,69 @@ func TestParseSummaryArg(t *testing.T) {
 			t.Errorf("arg %q: got limit=%d hours=%v hasHours=%v, want limit=%d hours=%v hasHours=%v",
 				c.arg, limit, hours, hasHours, c.limit, c.hours, c.hasHours)
 		}
+	}
+}
+
+type replyRecorder struct {
+	requests []string
+}
+
+func (r *replyRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	// 输入状态由独立协程发送，不参与回复顺序判定。
+	if req.URL.Path != "/botfixture/sendChatAction" {
+		r.requests = append(r.requests, req.Method+" "+req.URL.Path+" "+string(body))
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":701}}`))}, nil
+}
+
+func TestCommandReplies(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		chat telegram.Chat
+		id   int64
+		want string
+	}{
+		{"/summary", telegram.Chat{ID: 42, Type: "private"}, 99,
+			`POST /botfixture/sendMessage {"chat_id":42,"reply_parameters":{"message_id":99},"text":"⚠️ 该指令仅限在已授权的白名单群组中使用。"}`},
+		{"/addgroup", telegram.Chat{ID: 42, Type: "private"}, 99,
+			`POST /botfixture/sendMessage {"chat_id":42,"parse_mode":"HTML","reply_parameters":{"message_id":99},"text":"⚠️ 请指定群组 ID，例如：\u003ccode\u003e/addgroup -100123456789 测试群\u003c/code\u003e"}`},
+		{"/start", telegram.Chat{ID: 42, Type: "private"}, 0,
+			`POST /botfixture/sendMessage {"chat_id":42,"text":"👋 你好！欢迎使用 ChatGist 群聊智能助手！\n将我添加到群组并设为管理员即可开始使用，发送 /help 可查看完整指南。"}`},
+		{"/ask x", telegram.Chat{ID: -10042, Type: "supergroup"}, 99,
+			`POST /botfixture/sendMessage {"chat_id":-10042,"reply_parameters":{"message_id":99},"text":"⏳ 收到提问，正在分析近期群聊并解答，请稍候..."}
+POST /botfixture/deleteMessage {"chat_id":-10042,"message_id":701}
+POST /botfixture/sendMessage {"chat_id":-10042,"reply_parameters":{"message_id":99},"text":"📋 本群暂无消息记录，无法回答。"}`},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			var recorder replyRecorder
+			prev := http.DefaultTransport
+			http.DefaultTransport = &recorder
+			defer func() { http.DefaultTransport = prev }()
+
+			synctest.Test(t, func(t *testing.T) {
+				s, err := storage.New(t.TempDir() + "/test.db")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				cfg := &config.Config{AdminUserIDs: []string{"42"}}
+				wl := whitelist.New(cfg, s)
+				if err := wl.AddGroup("-10042", "test", "42"); err != nil {
+					t.Fatal(err)
+				}
+				b := New(cfg, s, wl, quota.New(cfg, s, wl), nil, telegram.New("fixture"))
+				msg := &telegram.Message{MessageID: tc.id, Chat: &tc.chat, From: &telegram.User{ID: 42}, Text: tc.text}
+				b.ProcessUpdate(&telegram.Update{UpdateID: 11, Message: msg})
+				synctest.Wait()
+			})
+			if got := strings.Join(recorder.requests, "\n"); got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
 	}
 }

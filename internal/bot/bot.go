@@ -255,7 +255,7 @@ func (b *Bot) ProcessUpdate(u *telegram.Update) {
 		switch cmd {
 		case "start":
 			if !isGroupChat(msg.Chat) {
-				_, _ = b.tg.SendMessage(msg.Chat.ID, "👋 你好！欢迎使用 ChatGist 群聊智能助手！\n将我添加到群组并设为管理员即可开始使用，发送 /help 可查看完整指南。", "", msg.MessageID, nil)
+				b.reply(msg, "👋 你好！欢迎使用 ChatGist 群聊智能助手！\n将我添加到群组并设为管理员即可开始使用，发送 /help 可查看完整指南。", "")
 			}
 		case "summary":
 			b.handleSummary(msg)

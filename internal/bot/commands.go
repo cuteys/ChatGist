@@ -64,9 +64,13 @@ func parseSummaryArg(arg string) (limitCount int, hours float64, hasHours bool, 
 	}
 }
 
+func (b *Bot) reply(msg *telegram.Message, text, parseMode string) {
+	_, _ = b.tg.SendMessage(msg.Chat.ID, text, parseMode, msg.MessageID, nil)
+}
+
 func (b *Bot) groupCommandIDs(msg *telegram.Message) (groupID, userID string, ok bool) {
 	if !isGroupChat(msg.Chat) {
-		_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 该指令仅限在已授权的白名单群组中使用。", "", msg.MessageID, nil)
+		b.reply(msg, "⚠️ 该指令仅限在已授权的白名单群组中使用。", "")
 		return "", "", false
 	}
 	if msg.From != nil {
@@ -94,14 +98,14 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 
 	limitCount, hours, hasHours, argErr := parseSummaryArg(summaryArg)
 	if argErr != "" {
-		_, _ = b.tg.SendMessage(msg.Chat.ID, argErr, "", msg.MessageID, nil)
+		b.reply(msg, argErr, "")
 		return
 	}
 
 	allowed, current, limit, isPrivileged := b.quota.CheckAndIncrementQuota(userID, "summary")
 	if !allowed {
 		text := fmt.Sprintf("⚠️ 您今日的 /summary 总结次数已达上限（%d/%d 次）。配额将在次日 00:00 自动刷新。", current, limit)
-		_, _ = b.tg.SendMessage(msg.Chat.ID, text, "", msg.MessageID, nil)
+		b.reply(msg, text, "")
 		return
 	}
 
@@ -143,7 +147,7 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 			if statusMsg != nil {
 				_ = b.tg.DeleteMessage(msg.Chat.ID, statusMsg.MessageID)
 			}
-			_, _ = b.tg.SendMessage(msg.Chat.ID, "📋 在指定范围内暂无群聊消息记录，无需总结。", "", msg.MessageID, nil)
+			b.reply(msg, "📋 在指定范围内暂无群聊消息记录，无需总结。", "")
 			return
 		}
 
@@ -188,11 +192,11 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 
 			// 群聊内彻底脱敏，仅反馈安全友好的提示
 			if isSafetyBlockError(err) {
-				_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 本期群聊内容涉及敏感或限制级话题，触发了大模型的内容安全审查策略，未能完成总结。", "", msg.MessageID, nil)
+				b.reply(msg, "⚠️ 本期群聊内容涉及敏感或限制级话题，触发了大模型的内容安全审查策略，未能完成总结。", "")
 			} else if isTimeoutError(err) {
-				_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 群聊记录较多或网络波动导致总结超时，请稍后重试或尝试指定较短时间（如 /summary 2h）。", "", msg.MessageID, nil)
+				b.reply(msg, "⚠️ 群聊记录较多或网络波动导致总结超时，请稍后重试或尝试指定较短时间（如 /summary 2h）。", "")
 			} else {
-				_, _ = b.tg.SendMessage(msg.Chat.ID, "概括失败，暂时无法完成请求，请稍后重试。", "", msg.MessageID, nil)
+				b.reply(msg, "概括失败，暂时无法完成请求，请稍后重试。", "")
 			}
 			return
 		}
@@ -213,14 +217,14 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 		question = "请分析并解答上面引用的内容"
 	}
 	if question == "" {
-		_, _ = b.tg.SendMessage(msg.Chat.ID, "💡 请提供你的问题，例如：/ask 今天大家主要讨论了什么？", "", msg.MessageID, nil)
+		b.reply(msg, "💡 请提供你的问题，例如：/ask 今天大家主要讨论了什么？", "")
 		return
 	}
 
 	allowed, current, limit, _ := b.quota.CheckAndIncrementQuota(userID, "ask")
 	if !allowed {
 		text := fmt.Sprintf("⚠️ 您今日的 /ask 提问次数已达上限（%d/%d 次）。配额将在次日 00:00 自动刷新。", current, limit)
-		_, _ = b.tg.SendMessage(msg.Chat.ID, text, "", msg.MessageID, nil)
+		b.reply(msg, text, "")
 		return
 	}
 
@@ -246,7 +250,7 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 			if statusMsg != nil {
 				_ = b.tg.DeleteMessage(msg.Chat.ID, statusMsg.MessageID)
 			}
-			_, _ = b.tg.SendMessage(msg.Chat.ID, "📋 本群暂无消息记录，无法回答。", "", msg.MessageID, nil)
+			b.reply(msg, "📋 本群暂无消息记录，无法回答。", "")
 			return
 		}
 
@@ -280,11 +284,11 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 			})
 
 			if isSafetyBlockError(err) {
-				_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 该提问或相关聊天内容触发了大模型的内容安全审查策略，暂时无法回答。", "", msg.MessageID, nil)
+				b.reply(msg, "⚠️ 该提问或相关聊天内容触发了大模型的内容安全审查策略，暂时无法回答。", "")
 			} else if isTimeoutError(err) {
-				_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 本次提问分析超时，可能因涉及内容较多或网络波动，请稍后重试或缩小提问范围。", "", msg.MessageID, nil)
+				b.reply(msg, "⚠️ 本次提问分析超时，可能因涉及内容较多或网络波动，请稍后重试或缩小提问范围。", "")
 			} else {
-				_, _ = b.tg.SendMessage(msg.Chat.ID, "回答失败，AI 服务暂时无法完成请求，请稍后重试。", "", msg.MessageID, nil)
+				b.reply(msg, "回答失败，AI 服务暂时无法完成请求，请稍后重试。", "")
 			}
 			return
 		}
@@ -302,14 +306,14 @@ func (b *Bot) handleQuery(msg *telegram.Message) {
 
 	keyword := commandArg(msg.Text)
 	if keyword == "" {
-		_, _ = b.tg.SendMessage(msg.Chat.ID, "🔍 请输入要检索的关键词，例如：/query 教程", "", msg.MessageID, nil)
+		b.reply(msg, "🔍 请输入要检索的关键词，例如：/query 教程", "")
 		return
 	}
 
 	allowed, current, limit, _ := b.quota.CheckAndIncrementQuota(userID, "query")
 	if !allowed {
 		text := fmt.Sprintf("⚠️ 您今日的 /query 检索次数已达上限（%d/%d 次）。配额将在次日 00:00 自动刷新。", current, limit)
-		_, _ = b.tg.SendMessage(msg.Chat.ID, text, "", msg.MessageID, nil)
+		b.reply(msg, text, "")
 		return
 	}
 
@@ -317,7 +321,7 @@ func (b *Bot) handleQuery(msg *telegram.Message) {
 	page := 1
 	results, totalCount, err := b.storage.QueryMessages(groupID, keyword, pageSize, 0)
 	if err != nil || totalCount == 0 {
-		_, _ = b.tg.SendMessage(msg.Chat.ID, fmt.Sprintf("🔍 未检索到包含关键词「%s」的群聊记录。", html.EscapeString(keyword)), "", msg.MessageID, nil)
+		b.reply(msg, fmt.Sprintf("🔍 未检索到包含关键词「%s」的群聊记录。", html.EscapeString(keyword)), "")
 		return
 	}
 
@@ -374,7 +378,7 @@ func (b *Bot) handleStatus(msg *telegram.Message) {
 		sb.WriteString(b.buildQuotaText(userID))
 	}
 
-	_, _ = b.tg.SendMessage(msg.Chat.ID, sb.String(), "HTML", msg.MessageID, nil)
+	b.reply(msg, sb.String(), "HTML")
 }
 
 // buildStorageStatsText 拼装超级管理员可见的数据库存储统计段落
@@ -485,7 +489,7 @@ func (b *Bot) handleHelp(msg *telegram.Message) {
 		sb.WriteString("• <code>/setcommands</code>: 同步 Telegram 指令菜单\n")
 	}
 
-	_, _ = b.tg.SendMessage(msg.Chat.ID, sb.String(), "HTML", msg.MessageID, nil)
+	b.reply(msg, sb.String(), "HTML")
 }
 
 func isGroupChat(chat *telegram.Chat) bool {
