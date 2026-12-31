@@ -10,14 +10,66 @@ import (
 	"github.com/cuteys/ChatGist/internal/storage"
 )
 
+type accessStore interface {
+	ListWhitelistGroups() ([]*storage.WhitelistGroup, error)
+	UpsertWhitelistGroup(string, string, string, int64) error
+	DeleteWhitelistGroup(string) error
+	ListAdmins() ([]*storage.Admin, error)
+	UpsertAdmin(string, string, string, int64) error
+	DeleteAdmin(string) error
+}
+
 type Manager struct {
-	cfg          *config.Config
-	storage      *storage.Storage
-	cacheMux     sync.RWMutex
-	cacheSet     map[string]struct{}
-	cacheExpires time.Time
-	adminSet     map[string]struct{}
-	adminExpires time.Time
+	cfg     *config.Config
+	storage accessStore
+	groups  accessCache
+	admins  accessCache
+}
+
+type idSet map[string]struct{}
+
+type accessCache struct {
+	mu      sync.RWMutex
+	ids     idSet
+	expires time.Time
+	version uint64
+}
+
+func (c *accessCache) invalidate() {
+	c.mu.Lock()
+	c.version++
+	c.ids = nil
+	c.mu.Unlock()
+}
+
+func (c *accessCache) contains(id string, load func() idSet) bool {
+	for {
+		c.mu.RLock()
+		if c.ids != nil && time.Now().Before(c.expires) {
+			_, ok := c.ids[id]
+			c.mu.RUnlock()
+			return ok
+		}
+		version := c.version
+		c.mu.RUnlock()
+
+		ids := load()
+		if ids == nil {
+			return false
+		}
+
+		c.mu.Lock()
+		// 读库期间若名单已变更，旧快照不能用于授权或回填。
+		if c.version != version {
+			c.mu.Unlock()
+			continue
+		}
+		c.ids = ids
+		c.expires = time.Now().Add(time.Minute)
+		c.mu.Unlock()
+		_, ok := ids[id]
+		return ok
+	}
 }
 
 func New(cfg *config.Config, store *storage.Storage) *Manager {
@@ -49,40 +101,26 @@ func (m *Manager) IsAdmin(userID string) bool {
 		return true
 	}
 
-	m.cacheMux.RLock()
-	admins := m.adminSet
-	expired := !time.Now().Before(m.adminExpires)
-	m.cacheMux.RUnlock()
-	if admins == nil || expired {
+	return m.admins.contains(uid, func() idSet {
 		list, err := m.GetAdmins()
 		if err != nil {
 			log.Printf("[Whitelist] Failed to load admins: %v", err)
-			return false
+			return nil
 		}
-		set := make(map[string]struct{}, len(list))
+		set := make(idSet, len(list))
 		for _, a := range list {
 			set[a.UserID] = struct{}{}
 		}
-		m.cacheMux.Lock()
-		m.adminSet = set
-		m.adminExpires = time.Now().Add(60 * time.Second)
-		m.cacheMux.Unlock()
-		admins = set
-	}
-	_, ok := admins[uid]
-	return ok
+		return set
+	})
 }
 
 func (m *Manager) InvalidateCache() {
-	m.cacheMux.Lock()
-	defer m.cacheMux.Unlock()
-	m.cacheSet = nil
+	m.groups.invalidate()
 }
 
 func (m *Manager) InvalidateAdminCache() {
-	m.cacheMux.Lock()
-	defer m.cacheMux.Unlock()
-	m.adminSet = nil
+	m.admins.invalidate()
 }
 
 func (m *Manager) IsGroupWhitelisted(groupID string) bool {
@@ -91,31 +129,17 @@ func (m *Manager) IsGroupWhitelisted(groupID string) bool {
 		return false
 	}
 
-	m.cacheMux.RLock()
-	if m.cacheSet != nil && time.Now().Before(m.cacheExpires) {
-		_, ok := m.cacheSet[gid]
-		m.cacheMux.RUnlock()
-		return ok
-	}
-	m.cacheMux.RUnlock()
-
-	groups, err := m.GetWhitelistedGroups()
-	if err != nil {
-		return false
-	}
-
-	set := make(map[string]struct{}, len(groups))
-	for _, g := range groups {
-		set[g.GroupID] = struct{}{}
-	}
-
-	m.cacheMux.Lock()
-	m.cacheSet = set
-	m.cacheExpires = time.Now().Add(60 * time.Second)
-	m.cacheMux.Unlock()
-
-	_, ok := set[gid]
-	return ok
+	return m.groups.contains(gid, func() idSet {
+		groups, err := m.GetWhitelistedGroups()
+		if err != nil {
+			return nil
+		}
+		set := make(idSet, len(groups))
+		for _, g := range groups {
+			set[g.GroupID] = struct{}{}
+		}
+		return set
+	})
 }
 
 func (m *Manager) AddGroup(groupID, groupName, addedBy string) error {
