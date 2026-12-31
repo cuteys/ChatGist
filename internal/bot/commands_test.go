@@ -1,9 +1,14 @@
 package bot
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -221,4 +226,103 @@ func testQueryPagination(t *testing.T) {
 	if got := recorder.requests; len(got) != 1 || !strings.Contains(got[0], "未检索到包含关键词「none」的群聊记录。") {
 		t.Errorf("empty query result: %v", got)
 	}
+}
+
+type menuTransport struct {
+	replyRecorder
+	scopes []string
+	fail   bool
+	cancel context.CancelFunc
+}
+
+func (m *menuTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/botFIXTURE_TOKEN/sendMessage" {
+		return m.replyRecorder.RoundTrip(r)
+	}
+	defer r.Body.Close()
+	response := func(status int, body string) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	switch r.URL.Path {
+	case "/botFIXTURE_TOKEN/setMyCommands":
+		var payload struct{ Scope telegram.BotCommandScope }
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		scope := payload.Scope.Type
+		if scope == "chat" {
+			scope += ":" + payload.Scope.ChatID.(string)
+		}
+		m.scopes = append(m.scopes, scope)
+		if !m.fail {
+			return response(200, `{"ok":true,"result":true}`)
+		}
+		switch scope {
+		case "all_group_chats":
+			return nil, errors.New("FIXTURE_TRANSPORT")
+		case "all_private_chats":
+			return response(502, "FIXTURE_BODY")
+		default:
+			return response(403, `{"ok":false,"error_code":403,"description":"FIXTURE_DESCRIPTION"}`)
+		}
+	case "/botFIXTURE_TOKEN/deleteWebhook":
+		return nil, errors.New("FIXTURE_DELETE")
+	case "/botFIXTURE_TOKEN/getUpdates":
+		m.cancel()
+		return response(502, "FIXTURE_UPDATES")
+	default:
+		panic("unexpected Telegram request")
+	}
+}
+
+func TestTelegramMenuErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, err := storage.New(t.TempDir() + "/test.db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		cfg := &config.Config{AdminUserIDs: []string{"987654321"}}
+		b := New(cfg, s, whitelist.New(cfg, s), nil, nil, telegram.New("FIXTURE_TOKEN"))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		transport := &menuTransport{fail: true, cancel: cancel}
+		var logs strings.Builder
+		prev, writer := http.DefaultTransport, log.Writer()
+		http.DefaultTransport = transport
+		log.SetOutput(&logs)
+		defer func() { http.DefaultTransport = prev }()
+		defer log.SetOutput(writer)
+
+		msg := &telegram.Message{MessageID: 99, Chat: &telegram.Chat{ID: -10042, Type: "supergroup"}, From: &telegram.User{ID: 987654321}, Text: "/setcommands"}
+		wantScopes := []string{"all_group_chats", "all_private_chats", "chat:987654321"}
+		for i, want := range []string{"❌ 同步指令菜单失败，请稍后重试。", "✅ 已向 Telegram 成功同步分域指令菜单！"} {
+			transport.fail = i == 0
+			transport.scopes = nil
+			b.ProcessUpdate(&telegram.Update{UpdateID: int64(i + 1), Message: msg})
+			if !slices.Equal(transport.scopes, wantScopes) || len(transport.requests) != i+1 {
+				t.Fatalf("scopes=%v replies=%d", transport.scopes, len(transport.requests))
+			}
+			if got := transport.requests[i]; got != `POST /botFIXTURE_TOKEN/sendMessage {"chat_id":-10042,"reply_parameters":{"message_id":99},"text":"`+want+`"}` {
+				t.Errorf("unexpected menu reply: %s", got)
+			}
+		}
+		if !strings.Contains(logs.String(), "setMyCommands") {
+			t.Error("missing menu failure log")
+		}
+		transport.fail = true
+		if err := b.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"group commands: telegram setMyCommands transport", "private commands: telegram setMyCommands response (HTTP 502)", "admin commands: telegram setMyCommands api (HTTP 403, code 403)", "deleteWebhook transport", "getUpdates response (HTTP 502)"} {
+			if !strings.Contains(logs.String(), want) {
+				t.Errorf("missing log %q", want)
+			}
+		}
+		for _, unsafe := range []string{"FIXTURE", "api.telegram.org", "987654321"} {
+			if strings.Contains(logs.String(), unsafe) {
+				t.Errorf("unsafe log contains %s", unsafe)
+			}
+		}
+	})
 }

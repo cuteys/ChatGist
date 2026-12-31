@@ -3,6 +3,7 @@ package bot
 import (
 	"fmt"
 	"html"
+	"log"
 	"strconv"
 	"strings"
 
@@ -136,7 +137,8 @@ func (b *Bot) handleAdminCommands(msg *telegram.Message, cmd string) {
 	case "setcommands":
 		err := b.RegisterBotCommands()
 		if err != nil {
-			b.reply(msg, fmt.Sprintf("❌ 同步指令菜单失败: %v", err), "")
+			log.Printf("[Bot] Failed to register bot commands: %v", err)
+			b.reply(msg, "❌ 同步指令菜单失败，请稍后重试。", "")
 			return
 		}
 		b.reply(msg, "✅ 已向 Telegram 成功同步分域指令菜单！", "")

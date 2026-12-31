@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -28,28 +30,65 @@ func New(token string) *Client {
 	}
 }
 
+// RequestError 仅保留固定诊断字段，避免错误链携带含令牌的请求地址。
+type RequestError struct {
+	method, stage string
+	status, code  int
+	cause         error
+}
+
+func (e *RequestError) Error() string {
+	msg := "telegram " + e.method + " " + e.stage
+	if e.status != 0 {
+		msg += fmt.Sprintf(" (HTTP %d", e.status)
+		if e.code != 0 {
+			msg += fmt.Sprintf(", code %d", e.code)
+		}
+		msg += ")"
+	}
+	if e.cause != nil {
+		msg += ": " + e.cause.Error()
+	}
+	return msg
+}
+
+func (e *RequestError) Unwrap() error { return e.cause }
+func (e *RequestError) Timeout() bool { return e.cause == context.DeadlineExceeded }
+
+func requestError(method, stage string, status int, err error) *RequestError {
+	e := &RequestError{method: method, stage: stage, status: status}
+	var networkErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		e.cause = context.Canceled
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkErr) && networkErr.Timeout():
+		e.cause = context.DeadlineExceeded
+	}
+	return e
+}
+
 func (c *Client) post(method string, payload interface{}, out interface{}) error {
 	url := fmt.Sprintf("%s/%s", c.apiBase, method)
 	data, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return requestError(method, "encode", 0, err)
 	}
 
 	req, err := http.NewRequest("POST", url, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return requestError(method, "request", 0, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return requestError(method, "transport", 0, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return err
+		return requestError(method, "read", resp.StatusCode, err)
 	}
 
 	var res struct {
@@ -60,15 +99,21 @@ func (c *Client) post(method string, payload interface{}, out interface{}) error
 	}
 
 	if err := json.Unmarshal(body, &res); err != nil {
-		return fmt.Errorf("telegram response unmarshal failed: %w (raw: %s)", err, string(body))
+		return requestError(method, "response", resp.StatusCode, err)
 	}
 
 	if !res.Ok {
-		return fmt.Errorf("telegram api error (%d): %s", res.ErrorCode, res.Description)
+		failure := &RequestError{method: method, stage: "api", status: resp.StatusCode}
+		if res.ErrorCode >= 100 && res.ErrorCode <= 599 {
+			failure.code = res.ErrorCode
+		}
+		return failure
 	}
 
 	if out != nil && len(res.Result) > 0 {
-		return json.Unmarshal(res.Result, out)
+		if err := json.Unmarshal(res.Result, out); err != nil {
+			return requestError(method, "result", resp.StatusCode, err)
+		}
 	}
 	return nil
 }
@@ -193,13 +238,23 @@ func (c *Client) GetFile(fileID string) (*FileResponse, error) {
 
 func (c *Client) DownloadFile(filePath string) ([]byte, error) {
 	url := fmt.Sprintf("https://api.telegram.org/file/bot%s/%s", c.token, filePath)
-	resp, err := c.httpClient.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, requestError("downloadFile", "request", 0, err)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, requestError("downloadFile", "transport", 0, err)
 	}
 	defer resp.Body.Close()
-
-	return io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &RequestError{method: "downloadFile", stage: "status", status: resp.StatusCode}
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, requestError("downloadFile", "read", resp.StatusCode, err)
+	}
+	return data, nil
 }
 
 // StartTypingKeeper 维持打字中状态心跳（Telegram 的 typing 状态单次仅维持约 5 秒）

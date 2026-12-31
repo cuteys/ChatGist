@@ -90,7 +90,7 @@ func (b *Bot) RegisterBotCommands() error {
 			Type:   "chat",
 			ChatID: trimmed,
 		}); err != nil {
-			errs = append(errs, fmt.Errorf("admin %s commands: %w", trimmed, err))
+			errs = append(errs, fmt.Errorf("admin commands: %w", err))
 		}
 	}
 	return errors.Join(errs...)

@@ -3,6 +3,9 @@ package delivery
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -133,5 +136,94 @@ func TestSendRichChunks(t *testing.T) {
 		if len(sender.richCalls) != tc.richCalls || !slices.Equal(sender.messages, tc.want) {
 			t.Errorf("failFrom=%d: rich calls=%d, unexpected sequence of %d messages", tc.failFrom, len(sender.richCalls), len(sender.messages))
 		}
+	}
+}
+
+type sendTransport func(*http.Request) (*http.Response, error)
+
+func (fn sendTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return fn(req)
+}
+
+func TestTelegramSendRichPostCount(t *testing.T) {
+	const accepted = `{"ok":true,"result":{"message_id":7,"chat":{"id":42},"text":"hello"}}`
+	const rejected = `{"ok":false,"error_code":503}`
+	const ast = `POST /botFIXTURE_TOKEN/sendRichMessage {"chat_id":"42","rich_message":{"blocks":[{"type":"paragraph","text":"hello"}]}}`
+	const markdown = `POST /botFIXTURE_TOKEN/sendRichMessage {"chat_id":"42","rich_message":{"markdown":"hello"}}`
+	for _, tc := range []struct {
+		name     string
+		count503 int
+		body503  string
+		want     []string
+	}{
+		{"success", 0, "", []string{ast}},
+		{"single conflict", 1, accepted, []string{ast}},
+		{"persistent conflict", 4, accepted, []string{ast}},
+		{"explicit rejection", 1, rejected, []string{ast, markdown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			prev := http.DefaultTransport
+			defer func() { http.DefaultTransport = prev }()
+			http.DefaultTransport = sendTransport(func(req *http.Request) (*http.Response, error) {
+				data, err := io.ReadAll(req.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls = append(calls, req.Method+" "+req.URL.Path+" "+string(data))
+				status, body := http.StatusOK, accepted
+				if len(calls) <= tc.count503 {
+					status, body = http.StatusServiceUnavailable, tc.body503
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			if err := SendRich(telegram.New("FIXTURE_TOKEN"), 42, sampleBlocks(), "hello", 0, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(calls, tc.want) {
+				t.Errorf("got %d requests %q, want %d %q", len(calls), calls, len(tc.want), tc.want)
+			}
+		})
+	}
+}
+
+type rejectedSend struct{ fakeSender }
+
+func (s *rejectedSend) SendMessage(chatID int64, text, mode string, reply int64, markup *telegram.InlineKeyboardMarkup) (*telegram.Message, error) {
+	if mode == "HTML" {
+		return nil, errors.New("https://fixture.invalid/botFIXTURE_TOKEN/sendMessage FIXTURE_BODY")
+	}
+	return s.fakeSender.SendMessage(chatID, text, mode, reply, markup)
+}
+
+type rejectedTransport struct{}
+
+func (rejectedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error_code":429,"description":"FIXTURE_BODY"}`))}, nil
+}
+
+func TestTelegramFallbackLog(t *testing.T) {
+	var logs strings.Builder
+	prev, writer := http.DefaultTransport, log.Writer()
+	http.DefaultTransport = rejectedTransport{}
+	log.SetOutput(&logs)
+	defer func() { http.DefaultTransport = prev }()
+	defer log.SetOutput(writer)
+
+	sender := &rejectedSend{fakeSender{richFailures: 1}}
+	if err := SendRich(sender, 123, sampleBlocks(), "", 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sender.messages, []sentMessage{{"hello", "", 0, nil}}) {
+		t.Fatalf("unexpected fallback: %v", sender.messages)
+	}
+	if err := SendRich(telegram.New("FIXTURE_TOKEN"), 123, sampleBlocks(), "", 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := logs.String()
+	if strings.Contains(got, "FIXTURE") || strings.Contains(got, "https://") || strings.Count(got, "HTML sendMessage failed") != 2 || !strings.Contains(got, "sendMessage api (HTTP 429, code 429)") {
+		t.Errorf("unexpected fallback log: %q", got)
 	}
 }

@@ -52,7 +52,11 @@ func SendRich(tg Sender, chatID int64, blocks []format.RichBlock, rawMarkdown st
 	for idx, chunk := range chunks {
 		if _, err := tg.SendMessage(chatID, chunk, "HTML", replyToMessageID, chunkMarkup(idx, len(chunks))); err != nil {
 			htmlOk = false
-			log.Printf("[Delivery] HTML sendMessage failed, falling back to plain text: %v", err)
+			detail := "sender error"
+			if apiErr, ok := err.(*telegram.RequestError); ok {
+				detail = apiErr.Error()
+			}
+			log.Printf("[Delivery] HTML sendMessage failed, falling back to plain text: %s", detail)
 			break
 		}
 	}
