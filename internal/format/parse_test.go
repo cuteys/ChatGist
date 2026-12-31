@@ -79,3 +79,15 @@ func TestUnclosedDetailsIsClosedAndParsed(t *testing.T) {
 		t.Fatalf("expected parsed details block, got: %s", rawJSON)
 	}
 }
+
+func TestMixedCaseDetailsWithUnclosedFinalBlock(t *testing.T) {
+	raw := "开头İ\n<DeTaIlS><SuMmArY>API</sUmMaRy>AK</DETAILS>\n" +
+		"<details>\n<summary>议题一</summary>\n- 要点一\n- 要点二被打断"
+	blocks := AggregateMarkdownToRichBlocks(raw)
+	if len(blocks) != 3 || blocks[0].Type != BlockParagraph || blocks[0].Text != "开头İ" ||
+		blocks[1].Type != BlockDetails || blocks[1].Summary != "API" ||
+		len(blocks[1].Blocks) != 1 || blocks[1].Blocks[0].Text != "AK" ||
+		blocks[2].Type != BlockDetails || blocks[2].Summary != "议题一" {
+		t.Fatalf("unexpected details blocks: %+v", blocks)
+	}
+}
