@@ -41,7 +41,7 @@ func (m *Manager) GetTodayDateString() string {
 	return time.Now().In(timex.Location()).Format("2006-01-02")
 }
 
-// GetCommandLimit 解析命令日限额，未配置时回落到用户总限额与内置默认值
+// GetCommandLimit 仅在命令日限额非正时回落到用户日限额，若后者也非正则使用内置默认值。
 func (m *Manager) GetCommandLimit(command string) int {
 	var configured, fallback int
 	switch command {
