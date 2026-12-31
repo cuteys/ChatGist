@@ -3,7 +3,42 @@ package bot
 import (
 	"math"
 	"testing"
+
+	"github.com/cuteys/ChatGist/internal/telegram"
 )
+
+func TestCommandArg(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"", ""},
+		{"/ask", ""},
+		{"/query   	", ""},
+		{"/ask	问题", ""},
+		{"/query	甲 乙", "乙"},
+		{"/ask   甲  乙	丙　", "甲  乙	丙"},
+	} {
+		if got := commandArg(tc.text); got != tc.want {
+			t.Errorf("commandArg(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestGroupCommandIDs(t *testing.T) {
+	var b Bot
+	for _, tc := range []struct {
+		kind string
+		from *telegram.User
+		want string
+	}{
+		{"group", nil, ""},
+		{"supergroup", &telegram.User{ID: 42}, "42"},
+	} {
+		msg := &telegram.Message{Chat: &telegram.Chat{Type: tc.kind, ID: -10042}, From: tc.from}
+		group, user, ok := b.groupCommandIDs(msg)
+		if !ok || group != "-10042" || user != tc.want {
+			t.Errorf("%s: got (%q, %q, %v), want (-10042, %q, true)", tc.kind, group, user, ok, tc.want)
+		}
+	}
+}
 
 func TestParseSummaryArg(t *testing.T) {
 	const (

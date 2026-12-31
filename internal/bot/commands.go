@@ -64,16 +64,26 @@ func parseSummaryArg(arg string) (limitCount int, hours float64, hasHours bool, 
 	}
 }
 
-func (b *Bot) handleSummary(msg *telegram.Message) {
+func (b *Bot) groupCommandIDs(msg *telegram.Message) (groupID, userID string, ok bool) {
 	if !isGroupChat(msg.Chat) {
 		_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 该指令仅限在已授权的白名单群组中使用。", "", msg.MessageID, nil)
-		return
+		return "", "", false
 	}
-
-	groupID := strconv.FormatInt(msg.Chat.ID, 10)
-	userID := ""
 	if msg.From != nil {
 		userID = strconv.FormatInt(msg.From.ID, 10)
+	}
+	return strconv.FormatInt(msg.Chat.ID, 10), userID, true
+}
+
+func commandArg(text string) string {
+	_, arg, _ := strings.Cut(text, " ")
+	return strings.TrimSpace(arg)
+}
+
+func (b *Bot) handleSummary(msg *telegram.Message) {
+	groupID, userID, ok := b.groupCommandIDs(msg)
+	if !ok {
+		return
 	}
 
 	parts := strings.Fields(msg.Text)
@@ -193,22 +203,12 @@ func (b *Bot) handleSummary(msg *telegram.Message) {
 }
 
 func (b *Bot) handleAsk(msg *telegram.Message) {
-	if !isGroupChat(msg.Chat) {
-		_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 该指令仅限在已授权的白名单群组中使用。", "", msg.MessageID, nil)
+	groupID, userID, ok := b.groupCommandIDs(msg)
+	if !ok {
 		return
 	}
 
-	groupID := strconv.FormatInt(msg.Chat.ID, 10)
-	userID := ""
-	if msg.From != nil {
-		userID = strconv.FormatInt(msg.From.ID, 10)
-	}
-
-	parts := strings.SplitN(msg.Text, " ", 2)
-	question := ""
-	if len(parts) > 1 {
-		question = strings.TrimSpace(parts[1])
-	}
+	question := commandArg(msg.Text)
 	if question == "" && msg.ReplyToMessage != nil {
 		question = "请分析并解答上面引用的内容"
 	}
@@ -295,22 +295,12 @@ func (b *Bot) handleAsk(msg *telegram.Message) {
 }
 
 func (b *Bot) handleQuery(msg *telegram.Message) {
-	if !isGroupChat(msg.Chat) {
-		_, _ = b.tg.SendMessage(msg.Chat.ID, "⚠️ 该指令仅限在已授权的白名单群组中使用。", "", msg.MessageID, nil)
+	groupID, userID, ok := b.groupCommandIDs(msg)
+	if !ok {
 		return
 	}
 
-	groupID := strconv.FormatInt(msg.Chat.ID, 10)
-	userID := ""
-	if msg.From != nil {
-		userID = strconv.FormatInt(msg.From.ID, 10)
-	}
-
-	parts := strings.SplitN(msg.Text, " ", 2)
-	keyword := ""
-	if len(parts) > 1 {
-		keyword = strings.TrimSpace(parts[1])
-	}
+	keyword := commandArg(msg.Text)
 	if keyword == "" {
 		_, _ = b.tg.SendMessage(msg.Chat.ID, "🔍 请输入要检索的关键词，例如：/query 教程", "", msg.MessageID, nil)
 		return
