@@ -2,13 +2,16 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cuteys/ChatGist/internal/config"
@@ -309,5 +312,118 @@ func TestCallChatModelIgnoresSSEKeepAliveComments(t *testing.T) {
 	}
 	if got != "正常" {
 		t.Fatalf("got %q want 正常", got)
+	}
+}
+
+type streamDoer func(*http.Request) (*http.Response, error)
+
+func (f streamDoer) Do(r *http.Request) (*http.Response, error) { return f(r) }
+
+type streamBody struct {
+	io.Reader
+	closes int
+}
+
+func (b *streamBody) Close() error {
+	b.closes++
+	return nil
+}
+
+type streamCase struct {
+	name       string
+	replies    []string
+	want, fail string
+	wait       time.Duration
+}
+
+func TestChatStreamAttempts(t *testing.T) {
+	chunk := func(text, finish string) string {
+		return fmt.Sprintf("data: {\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":%q}]}\n\n", text, finish)
+	}
+	a, b, c := chunk("甲", "length"), chunk("乙", "length"), chunk("丙", "stop")
+	const broken = "data: !\n\n"
+	const filtered = "CONTENT_FILTER_TRIGGERED: 内容触发安全过滤策略"
+	for _, tc := range []streamCase{
+		{"empty", []string{"", ""}, "", "AI 请求未返回有效结果", time.Second},
+		{"request then empty", []string{"reject", ""}, "", "reject", time.Second},
+		{"read then empty", []string{a + broken, ""}, "", "invalid character", time.Second},
+		{"cancel during wait", []string{"cancel"}, "", "context canceled", time.Millisecond},
+		{"filter before read error", []string{chunk("甲", "content_filter") + broken}, "", filtered, 0},
+		{"continue twice", []string{"", a, b, c}, "甲乙丙", "", time.Second},
+		{"empty continuation", []string{a, ""}, "", "AI 输出续写 2 次后仍被截断", 0},
+		{"request failure", []string{a, "reject"}, "", "续写请求失败: reject", 0},
+		{"read failure", []string{a, broken}, "", "续写读取失败: invalid character", 0},
+		{"continuation filter", []string{a, chunk("乙", "content_filter")}, "", filtered, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, tc.run)
+		})
+	}
+}
+
+func (tc streamCase) run(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	start, calls := time.Now(), 0
+	var body *streamBody
+	checkClosed := func() {
+		if body != nil && body.closes != 1 {
+			t.Errorf("call %d: closed %d times", calls, body.closes)
+		}
+		body = nil
+	}
+	cfg := openai.DefaultConfig("")
+	cfg.HTTPClient = streamDoer(func(r *http.Request) (*http.Response, error) {
+		checkClosed()
+		i := calls
+		calls++
+		if i >= len(tc.replies) {
+			t.Fatalf("unexpected call %d", calls)
+		}
+		if tc.name == "continue twice" {
+			checkContinuation(t, r, i, time.Since(start))
+		}
+		reply := tc.replies[i]
+		switch reply {
+		case "cancel":
+			time.AfterFunc(time.Millisecond, cancel)
+			reply = ""
+		case "reject":
+			return nil, errors.New("reject")
+		}
+		body = &streamBody{Reader: strings.NewReader(reply + "data: [DONE]\n\n")}
+		return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+	})
+	client := Client{
+		cfg:    &config.Config{AIModel: "m", ReasoningEffort: "low", ReasoningFallback: true},
+		client: openai.NewClientWithConfig(cfg),
+	}
+	got, err := client.CallChatModelWithReasoningRetry(ctx, "sys", nil, "问")
+	checkClosed()
+	if (err == nil) != (tc.fail == "") || err != nil && !strings.HasPrefix(err.Error(), tc.fail) {
+		t.Errorf("error %v, want prefix %q", err, tc.fail)
+	}
+	if got != tc.want || calls != len(tc.replies) || time.Since(start) != tc.wait {
+		t.Fatalf("got %q, err %v, calls %d at %v", got, err, calls, time.Since(start))
+	}
+}
+
+func checkContinuation(t *testing.T, r *http.Request, i int, elapsed time.Duration) {
+	t.Helper()
+	var req openai.ChatCompletionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		t.Fatal(err)
+	}
+	wantEffort, wantTime := "", time.Second
+	if i == 0 {
+		wantEffort, wantTime = "low", 0
+	}
+	if req.ReasoningEffort != wantEffort || elapsed != wantTime {
+		t.Errorf("call %d: effort %q at %v", i+1, req.ReasoningEffort, elapsed)
+	}
+	m := req.Messages
+	if i >= 2 && (len(m) != 5 || m[3].Role != "assistant" || m[3].Content != []string{"甲", "甲乙"}[i-2] ||
+		m[4].Role != "user" || m[4].Content != continuePrompt) {
+		t.Errorf("call %d: messages %+v", i+1, m)
 	}
 }

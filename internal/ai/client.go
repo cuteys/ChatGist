@@ -384,13 +384,10 @@ func (c *Client) continueTruncated(ctx context.Context, messages []openai.ChatCo
 			openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: continuePrompt},
 		)
 
-		stream, err := c.client.CreateChatCompletionStream(ctx, buildChatRequest(c.cfg.AIModel, nextMessages, effort, reasoningModel))
+		outcome, err := c.requestChatStream(ctx, nextMessages, effort, reasoningModel)
 		if err != nil {
 			return "", fmt.Errorf("续写请求失败: %w", err)
 		}
-		outcome := readChatStream(stream)
-		stream.Close()
-
 		if outcome.contentFilter {
 			return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: 内容触发安全过滤策略")
 		}
@@ -408,6 +405,17 @@ func (c *Client) continueTruncated(ctx context.Context, messages []openai.ChatCo
 	}
 
 	return "", fmt.Errorf("AI 输出续写 %d 次后仍被截断", maxContinuations)
+}
+
+// 续写要区分建流失败和读取失败，后者保留在结果里。
+func (c *Client) requestChatStream(ctx context.Context, messages []openai.ChatCompletionMessage, effort string, reasoningModel bool) (streamOutcome, error) {
+	req := buildChatRequest(c.cfg.AIModel, messages, effort, reasoningModel)
+	stream, err := c.client.CreateChatCompletionStream(ctx, req)
+	if err != nil {
+		return streamOutcome{}, err
+	}
+	defer stream.Close()
+	return readChatStream(stream), nil
 }
 
 func readChatStream(stream *openai.ChatCompletionStream) streamOutcome {
@@ -468,51 +476,32 @@ func (c *Client) CallChatModelWithReasoningRetry(ctx context.Context, systemProm
 	var lastErr error
 
 	for attempt, effort := range ladder {
-		req := buildChatRequest(c.cfg.AIModel, messages, effort, reasoningModel)
+		if attempt > 0 && !sleepBeforeRetry(ctx) {
+			return "", ctx.Err()
+		}
 
-		stream, err := c.client.CreateChatCompletionStream(ctx, req)
+		outcome, err := c.requestChatStream(ctx, messages, effort, reasoningModel)
+		if outcome.contentFilter {
+			return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: 内容触发安全过滤策略")
+		}
+		if err == nil {
+			err = outcome.streamErr
+		}
 		if err != nil {
 			if fatal := contentFilterFatal(err); fatal != nil {
 				return "", fatal
 			}
 			lastErr = err
-			if attempt < len(ladder)-1 {
-				if !sleepBeforeRetry(ctx) {
-					return "", ctx.Err()
-				}
-				continue
-			}
-			break
-		}
-
-		outcome := readChatStream(stream)
-		stream.Close()
-
-		if outcome.contentFilter {
-			return "", fmt.Errorf("CONTENT_FILTER_TRIGGERED: 内容触发安全过滤策略")
-		}
-
-		if outcome.streamErr == nil && outcome.content != "" {
-			if outcome.lengthTruncated {
-				log.Printf("[AI] output hit token limit, continuing truncated output")
-				return c.continueTruncated(ctx, messages, outcome.content, effort, reasoningModel)
-			}
-			return outcome.content, nil
-		}
-
-		if outcome.streamErr != nil {
-			if fatal := contentFilterFatal(outcome.streamErr); fatal != nil {
-				return "", fatal
-			}
-			lastErr = outcome.streamErr
-		}
-
-		if attempt < len(ladder)-1 {
-			if !sleepBeforeRetry(ctx) {
-				return "", ctx.Err()
-			}
 			continue
 		}
+		if outcome.content == "" {
+			continue
+		}
+		if outcome.lengthTruncated {
+			log.Printf("[AI] output hit token limit, continuing truncated output")
+			return c.continueTruncated(ctx, messages, outcome.content, effort, reasoningModel)
+		}
+		return outcome.content, nil
 	}
 
 	if lastErr != nil {
